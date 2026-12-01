@@ -7,6 +7,7 @@ import type {
 } from '../../shared/skill-tests'
 import type { QwenAPI } from '../../shared/qwen'
 import { el, button, field, select, input } from './panel-kit'
+import { evidenceLabel } from '../../shared/lab-results'
 import { renderMarkdown } from './markdown'
 export const dialoguePhase = (phase: string | undefined): string =>
   phase === 'waiting-user'
@@ -25,7 +26,8 @@ export function dialogueFields(
   const mode = select([
     ['single', t('Один запрос')],
     ['manual', t('Тестирую сам')],
-    ['ai', t('Тестирует ИИ')]
+    ['ai', t('Тестирует ИИ')],
+    ['hybrid', t('Вместе с ИИ')]
   ])
   mode.id = 'test-dialogue-mode'
   mode.value = scenario.dialogue?.mode ?? 'single'
@@ -35,7 +37,7 @@ export function dialogueFields(
       if (!scenario.checks.length) scenario.checks = [{ kind: 'answer-contains', value: '' }]
     } else {
       scenario.dialogue = {
-        mode: mode.value as 'manual' | 'ai',
+        mode: mode.value as 'manual' | 'ai' | 'hybrid',
         persona: scenario.dialogue?.persona ?? '',
         criteria: scenario.dialogue?.criteria ?? [],
         maxMessages: scenario.dialogue?.maxMessages ?? 32,
@@ -159,17 +161,26 @@ export function dialogueReport(
     const label =
       m.role === 'assistant'
         ? t('Проверяемый агент')
-        : m.source === 'actor'
-          ? t('ИИ-пользователь')
-          : m.source === 'initial'
-            ? t('Начальная задача')
-            : t('Вы')
+        : m.source === 'assisted'
+          ? t('Вы с помощью ИИ')
+          : m.source === 'actor'
+            ? t('ИИ-пользователь')
+            : m.source === 'initial'
+              ? t('Начальная задача')
+              : t('Вы')
     const content = el('div', 'markdown-body')
     renderMarkdown(content, m.text)
     bubble.append(el('small', '', label), content)
     conversation.append(bubble)
   }
-  parent.append(conversation)
+  const dialogue = el('details', 'lab-dialogue-history')
+  dialogue.dataset.key = result.id + ':dialogue'
+  dialogue.open = result.status === 'running'
+  dialogue.append(
+    el('summary', '', t('Тестовый диалог') + ' · ' + result.dialogue.length),
+    conversation
+  )
+  parent.append(dialogue)
   if (result.status === 'running') parent.append(el('p', 'test-phase', dialoguePhase(result.phase)))
   for (const pending of inputs.filter((v) => v.caseId === result.id)) {
     const form = el('form', 'test-live-reply'),
@@ -178,7 +189,7 @@ export function dialogueReport(
       finish = button(t('Завершить и оценить'))
     text.id = 'lab-reply-' + pending.id
     text.dataset.dialogueInput = pending.id
-    text.value = drafts.get(pending.id) ?? ''
+    text.value = drafts.get(pending.id) ?? pending.suggestion ?? ''
     text.rows = 3
     text.maxLength = 8000
     text.placeholder = t('Ответьте на вопрос агента…')
@@ -210,6 +221,38 @@ export function dialogueReport(
       }
     }
     finish.onclick = () => void submit(null)
+    if (pending.canSuggest) {
+      const suggest = button(t('Предложить ответ с ИИ'))
+      suggest.id = 'test-dialogue-suggest'
+      suggest.disabled = Boolean(pending.suggesting)
+      suggest.onclick = () => {
+        const before = text.value
+        suggest.disabled = true
+        void api
+          .suggestSkillTestReply(pending.id)
+          .then((r) => {
+            if (!r.ok) throw Error(r.error)
+            if ((drafts.get(pending.id) ?? '') === before) {
+              drafts.set(pending.id, r.value)
+              text.value = r.value
+            }
+          })
+          .catch((e) => error(String(e)))
+          .finally(() => (suggest.disabled = false))
+      }
+      form.append(suggest)
+      if (pending.suggestion) {
+        const suggestion = el('details', 'lab-ai-suggestion'),
+          insert = button(t('Подставить ответ ИИ'))
+        suggestion.append(el('summary', '', t('Предложение ИИ')), el('p', '', pending.suggestion))
+        insert.onclick = () => {
+          drafts.set(pending.id, pending.suggestion!)
+          text.value = pending.suggestion!
+        }
+        suggestion.append(insert)
+        form.append(suggestion)
+      }
+    }
     form.append(
       el('strong', '', t('Ваш ответ')),
       el('p', 'mcp-help', pending.reason),
@@ -238,18 +281,33 @@ export function dialogueReport(
         ),
         el('p', '', a.reason)
       )
+      const citations = el('details', 'lab-citations')
+      citations.dataset.key = result.id + ':citations:' + result.assessments.indexOf(a)
+      citations.append(el('summary', '', t('Доказательства') + ' · ' + a.evidenceIds.length))
       for (const id of a.evidenceIds) {
-        const b = button(id, 'test-evidence-link')
+        const index = result.evidence?.findIndex((e) => e.id === id) ?? -1
+        const b = button(
+          index >= 0
+            ? evidenceLabel(result.evidence![index], index)
+            : t('Доказательство недоступно'),
+          'test-evidence-link'
+        )
         b.onclick = () => {
-          const target = parent.querySelector<HTMLElement>('[data-evidence="' + id + '"]')
+          const target = Array.from(parent.querySelectorAll<HTMLElement>('[data-evidence]')).find(
+            (n) => n.dataset.evidence === id
+          )
           if (target) {
-            const details = target.closest('details')
-            if (details) details.open = true
+            let details: HTMLElement | null = target
+            while (details) {
+              if (details instanceof HTMLDetailsElement) details.open = true
+              details = details.parentElement
+            }
             target.scrollIntoView?.({ block: 'nearest' })
           }
         }
-        row.append(b)
+        citations.append(b)
       }
+      if (a.evidenceIds.length) row.append(citations)
       parent.append(row)
     }
   }
@@ -266,9 +324,13 @@ export function dialogueReport(
         )
       )
     for (const e of result.evidence) {
-      const item = el('div')
+      const item = el('details', 'lab-evidence-item')
+      item.dataset.key = result.id + ':evidence:' + e.id
       item.dataset.evidence = e.id
-      item.append(el('strong', '', e.id + ' · ' + e.kind), el('pre', '', e.text))
+      item.append(
+        el('summary', '', evidenceLabel(e, result.evidence.indexOf(e))),
+        el('pre', '', e.text)
+      )
       evidence.append(item)
     }
     parent.append(evidence)

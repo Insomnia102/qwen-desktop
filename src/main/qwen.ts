@@ -1,9 +1,9 @@
 import {t} from '../shared/i18n'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell, clipboard, type IpcMainInvokeEvent } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { existsSync,readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, isAbsolute } from 'node:path'
 import { query, type CanUseTool, type PermissionResult } from '@qwen-code/sdk'
 import type { PermissionDecision, QwenEvent, Reply, SavedChat, WorkspaceView } from '../shared/qwen'
 import { isApprovalMode, type ApprovalMode, type SettingsSaveRequest } from '../shared/settings'
@@ -67,7 +67,7 @@ function skillTests():SkillTestsService{
 async function testEnvironment(suite:SkillTestSuite):Promise<TestEnvironment>{
  const runtime=await runtimes().inspect();if(!runtime.ready)throw new Error('Qwen CLI is unavailable. Open Model connection to install it.')
  const cwd=suite.sourceCwd,info=studio().view(null,cwd),profileId=suite.modelProfileId??info.defaultModelId,chosen=info.profiles.find(p=>p.id===profileId)
- if(suite.modelProfileId&&!chosen)throw new Error('Model profile not found');if(chosen)settings().validateStudioModel(chosen,cwd)
+ if(suite.modelProfileId&&!chosen)throw new Error('Model profile not found');if(chosen&&!chosen.source)settings().validateStudioModel(chosen,cwd)
  const profile=studio().runtime('skill-tests',cwd??app.getPath('home'),process.env,profileId)
  if(!chosen&&!settings().connectionConfigured(cwd))throw new Error('Configure a model before running skill tests')
  const config=settings().testRuntimeConfig(cwd),servers:Record<string,McpConfig>=Object.create(null)
@@ -87,14 +87,14 @@ async function connectionState(state:WindowState,refresh=false):Promise<Connecti
  let runtimeReady=runtime.ready;try{bootstrapPath()}catch{runtimeReady=false}
  const chosen=info.profiles.find(p=>p.id===info.selectedModelId)
  let configured=nativeConfigurationFound
- if(chosen){try{settings().validateStudioModel(chosen,cwd);studio().runtime(state.chatId??'',cwd??app.getPath('home'),process.env,chosen.id);configured=chosen.keySource!=='inherit'||settings().connectionConfigured(cwd,process.env,chosen.model)}catch{configured=false}}
+ if(chosen){try{if(!chosen.source)settings().validateStudioModel(chosen,cwd);studio().runtime(state.chatId??'',cwd??app.getPath('home'),process.env,chosen.id);configured=chosen.keySource!=='inherit'||settings().connectionConfigured(cwd,process.env,chosen.model)}catch{configured=false}}
  return {preferences:desktop().read(),runtime,runtimeReady,configurationFound:configured,profiles:info.profiles.map(({id,label,model})=>({id,label,model})),defaultModelId:info.defaultModelId??null,selectedModelId:info.selectedModelId,secureStorage:info.secureStorage,nativeConfigurationFound}
 }
 function studio(): StudioStore {
   return studioStore ??= new StudioStore(join(app.getPath('userData'),'qwen-desktop-studio.json'),{
     available:()=>safeStorage.isEncryptionAvailable()&&(process.platform!=='linux'||safeStorage.getSelectedStorageBackend()!=='basic_text'),
     encrypt:text=>safeStorage.encryptString(text),decrypt:data=>safeStorage.decryptString(data)
-  })
+  },cwd=>settings().nativeModels(cwd))
 }
 function skills(): SkillsStore { return skillsStore ??= new SkillsStore(app.getPath('home')) }
 const probes = new Map<number, AbortController>()
@@ -273,7 +273,7 @@ async function runPrompt(state: WindowState, run: Run, prompt: string, cwd: stri
     resume = history().getChat(run.chatId).sessionId ?? undefined
     const chosen=studio().view(run.chatId,cwd)
     const selectedProfile=chosen.profiles.find(p=>p.id===chosen.selectedModelId)
-    if(selectedProfile)settings().validateStudioModel(selectedProfile,cwd)
+    if(selectedProfile&&!selectedProfile.source)settings().validateStudioModel(selectedProfile,cwd)
     const profile = studio().runtime(run.chatId,cwd)
     console.info('[qwen launch]', { cwd, chatId: run.chatId, promptLength: prompt.length, resume: resume ?? null })
     send(state, { requestId: run.requestId, type: 'approval-mode', allowAll: run.allowAll, mode: run.mode })
@@ -371,17 +371,22 @@ export function registerQwenIPC(): void {
   }
   handle('plan-skill-tests',(state,request)=>skillTests().plan(state.id,request,selectedCwd(state)),true)
   handle('reply-skill-test',(state,id,text)=>{if(text!==null&&(typeof text!=='string'||text.length>8000))throw Error('Invalid dialogue reply');skillTests().runner.reply(state.id,textOf(id),text as string|null)})
+  handle('suggest-skill-test-reply',(state,id)=>skillTests().runner.suggest(state.id,textOf(id)))
+  handle('review-skill-test-run',(_state,id,caseId,verdict,comment)=>skillTests().review(textOf(id),textOf(caseId),verdict,comment))
   handle('get-skill-tests',state=>skillTests().view(state.id))
   handle('save-skill-test-suite',(state,input)=>skillTests().save(input,selectedCwd(state)),true)
   handle('delete-skill-test-suite',(_state,id,revision)=>skillTests().store.remove(textOf(id),textOf(revision)),true)
   handle('run-skill-test-suite',async(state,id,cases)=>{state.selecting=true;try{return await skillTests().run(state.id,textOf(id),cases)}finally{state.selecting=false}},true)
   handle('delete-skill-test-run',(_state,id)=>skillTests().removeRun(textOf(id)))
   handle('clear-skill-test-history',()=>skillTests().clearHistory())
-  handle('get-skill-test-run',(_state,id)=>skillTests().store.run(textOf(id)))
+  handle('choose-skill-test-workspace',async state=>{state.selecting=true;try{const picked=await dialog.showOpenDialog(state.window,{properties:['openDirectory','createDirectory'],title:t('Папка для рабочих каталогов тестов',desktop().read().language)});if(picked.canceled||!picked.filePaths[0])return null;const dir=await realpath(picked.filePaths[0]);if(!(await stat(dir)).isDirectory())throw Error('Choose an existing folder');return dir}finally{state.selecting=false}},true)
+  handle('copy-skill-test-workspace-path',(_state,path)=>{if(typeof path!=='string'||path.length>8192||path.includes('\0')||!isAbsolute(path))throw Error('Invalid workspace path');clipboard.writeText(path)})
+  handle('clear-skill-test-workspaces',(_state,id)=>skillTests().clearWorkspaces(id===undefined?undefined:textOf(id)))
+  handle('get-skill-test-run',(_state,id)=>skillTests().runView(textOf(id)))
   handle('cancel-skill-tests',state=>skillTests().cancel(state.id))
   handle('approve-skill-test',(state,id,decision)=>{if(decision!=='allow-once'&&decision!=='allow-run'&&decision!=='deny')throw new Error('Invalid test permission');skillTests().runner.approve(state.id,textOf(id),decision)})
-  handle('get-skill-test-artifact',(_state,id,caseId,path)=>skillTests().runner.artifact(textOf(id),textOf(caseId),textOf(path)))
-  handle('reveal-skill-test-run',async(_state,id,caseId)=>{const message=await shell.openPath(skillTests().runner.workspace(textOf(id),textOf(caseId)));if(message)throw new Error(message)})
+  handle('get-skill-test-artifact',(_state,id,caseId,path)=>{skillTests().assertWorkspacesAvailable(textOf(id));return skillTests().runner.artifact(textOf(id),textOf(caseId),textOf(path))})
+  handle('reveal-skill-test-run',async(_state,id,caseId)=>{skillTests().assertWorkspacesAvailable(textOf(id));const message=await shell.openPath(skillTests().runner.workspace(textOf(id),textOf(caseId)));if(message)throw new Error(message)})
   handle('import-skill-test-suite',async state=>{state.selecting=true;try{const file=await dialog.showOpenDialog(state.window,{properties:['openFile'],filters:[{name:'JSON',extensions:['json']}],title:'Import test scenarios'});return file.canceled||!file.filePaths[0]?null:skillTests().import(file.filePaths[0],selectedCwd(state))}finally{state.selecting=false}},true)
   const exportTests=async(state:WindowState,id:unknown,report:boolean,format:unknown='html'):Promise<void>=>{
     if(format!=='html'&&format!=='json')throw Error('Unknown report format')
@@ -402,23 +407,23 @@ export function registerQwenIPC(): void {
   handle('set-ui-language',(_state,language)=>{if(!isUiLanguage(language))throw new Error('Неизвестный язык интерфейса');return desktop().language(language)},true)
   handle('complete-onboarding',(state,id,skip)=>{
     if(typeof skip!=='boolean'||id!==null&&typeof id!=='string')throw new Error('Некорректный запрос')
-    if(!skip){studio().setDefault(id as string|null,history().snapshot().chats.map(c=>c.id));if(state.chatId)studio().select(state.chatId,id as string|null)}
+    if(!skip){studio().setDefault(id as string|null,history().snapshot().chats.map(c=>c.id));if(state.chatId)studio().select(state.chatId,id as string|null,selectedCwd(state))}
     desktop().complete();return connectionState(state)
   },true)
   handle('test-connection',async(state,id)=>{
     if(id!==null&&typeof id!=='string')throw new Error('Некорректный идентификатор')
     const cwd=selectedCwd(state),info=studio().view(state.chatId,cwd),profile=info.profiles.find(p=>p.id===id)
     if(id!==null&&!profile)throw new Error('Модель не найдена')
-    if(profile)settings().validateStudioModel(profile,cwd)
+    if(profile&&!profile.source)settings().validateStudioModel(profile,cwd)
     const runtime=studio().runtime(state.chatId??'',cwd??app.getPath('home'),process.env,id as string|null)
     const abort=new AbortController(),windowId=state.id;connectionChecks.set(windowId,abort)
     try{return await checkConnection({directory:join(app.getPath('userData'),'connection-checks'),cwd:cwd??undefined,bootstrap:bootstrapPath(),cli:cliPath(),model:runtime.model,authType:runtime.authType,env:runtime.env},abort,query)}finally{if(connectionChecks.get(windowId)===abort)connectionChecks.delete(windowId)}
   },true)
   handle('cancel-connection-test',state=>{connectionChecks.get(state.id)?.abort();return undefined})
   handle('get-studio',(state,scope)=>studio().view(state.chatId,selectedCwd(state),scopeOf(scope)))
-  handle('save-model',(state,request)=>{settings().validateStudioModel(request as ModelSaveRequest,selectedCwd(state));studio().saveModel(request as ModelSaveRequest);return studio().view(state.chatId,selectedCwd(state))},true)
+  handle('save-model',(state,request)=>{if((request as ModelSaveRequest)?.id?.startsWith('cli:'))settings().saveNativeModel(request as ModelSaveRequest,selectedCwd(state));else {settings().validateStudioModel(request as ModelSaveRequest,selectedCwd(state));studio().saveModel(request as ModelSaveRequest)};return studio().view(state.chatId,selectedCwd(state))},true)
   handle('delete-model',(state,id,revision)=>{studio().removeModel(textOf(id),textOf(revision));return studio().view(state.chatId,selectedCwd(state))},true)
-  handle('select-model',(state,id)=>{if(!state.chatId)throw new Error('Сначала выберите диалог');studio().select(state.chatId,id===null?null:textOf(id));return view(state)},true)
+  handle('select-model',(state,id)=>{if(!state.chatId)throw new Error('Сначала выберите диалог');studio().select(state.chatId,id===null?null:textOf(id),selectedCwd(state));return view(state)},true)
   handle('save-prompt',(state,request)=>{studio().savePrompt(request as PromptSaveRequest,selectedCwd(state));return studio().view(state.chatId,selectedCwd(state),(request as PromptSaveRequest).scope)},true)
   handle('get-skills',(state,scope)=>{if(scope==='user'&&existsSync(join(app.getAppPath(),'resources/skills/skill-creator/SKILL.md')))skillTests().builtin();return skills().list(scopeOf(scope),selectedCwd(state))})
   handle('get-skill',(state,scope,id)=>skills().get(scopeOf(scope),textOf(id),selectedCwd(state)))

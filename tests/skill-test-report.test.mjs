@@ -108,7 +108,7 @@ test('offline HTML run report shows summary, dialogue, Markdown, checks and uniq
     )
     assert.equal(d.querySelector('a[href="https://example.com"]').rel, 'noopener noreferrer')
     if (language === 'en') {
-      assert.ok(d.body.textContent.includes('Tool result · e2'))
+      assert.ok(d.body.textContent.includes('Tool result 2'))
       assert.ok(!d.body.textContent.includes('Сведения о прогоне'))
     }
     dom.window.close()

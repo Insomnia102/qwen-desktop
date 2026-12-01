@@ -11,7 +11,10 @@ const defaultPrompt = (): PromptConfig => ({mode:'append',text:''})
 const projectKey = (cwd: string): string => createHash('sha256').update(process.platform === 'win32' ? resolve(cwd).toLowerCase() : resolve(cwd)).digest('hex')
 const validPrompt = (p: unknown): p is PromptConfig => object(p) && ['append','replace'].includes(String(p.mode)) && typeof p.text === 'string' && p.text.length <= 100000 && (p.mode !== 'replace' || Boolean(p.text.trim()))
 export class StudioStore {
-  constructor(private file: string, private codec: SecretCodec) {}
+  constructor(private file: string, private codec: SecretCodec, private nativeModels: (cwd:string|null)=>ModelProfile[] = ()=>[]) {}
+  private profiles(data: Document,cwd:string|null): ModelProfile[] {
+    return [...data.profiles.map(({secret,...p})=>({...p,hasKey:Boolean(secret)})),...this.nativeModels(cwd)]
+  }
   private read(): {data: Document; revision:string} {
     const text=existsSync(this.file)?readFileSync(this.file,'utf8'):''
     const value: unknown=text?JSON.parse(text):{version:1,profiles:[],selections:{},prompt:defaultPrompt(),projects:{}}
@@ -29,7 +32,7 @@ export class StudioStore {
   view(chatId: string|null,cwd: string|null,scope: SettingsScope='user'): StudioView {
     const {data,revision}=this.read(),local=scope==='user'?data.prompt:cwd?data.projects[projectKey(cwd)]??null:null
     const project=cwd?data.projects[projectKey(cwd)]:undefined,selected=chatId&&Object.hasOwn(data.selections,chatId)?data.selections[chatId]:data.defaultModelId??null
-    return {revision,defaultModelId:data.defaultModelId??null,profiles:data.profiles.map(({secret,...p})=>({...p,hasKey:Boolean(secret)})),selectedModelId:data.profiles.some(p=>p.id===selected)?selected:null,secureStorage:this.codec.available(),prompt:project??data.prompt,localPrompt:local,promptScope:scope,promptSource:project?'Текущая папка':'Для всех проектов'}
+    return {revision,defaultModelId:data.defaultModelId??null,profiles:this.profiles(data,cwd),selectedModelId:this.profiles(data,cwd).some(p=>p.id===selected)?selected:null,secureStorage:this.codec.available(),prompt:project??data.prompt,localPrompt:local,promptScope:scope,promptSource:project?'Текущая папка':'Для всех проектов'}
   }
   saveModel(request:ModelSaveRequest):void {
     const {data,revision}=this.read()
@@ -58,10 +61,10 @@ export class StudioStore {
     if(!data.profiles.some(p=>p.id===id))throw new Error('Модель не найдена')
     data.profiles=data.profiles.filter(p=>p.id!==id);if(data.defaultModelId===id)data.defaultModelId=null;for(const key of Object.keys(data.selections))if(data.selections[key]===id)data.selections[key]=null;this.write(data)
   }
-  select(chatId:string,id:string|null):void {
-    const {data}=this.read();if(id!==null&&!data.profiles.some(p=>p.id===id))throw new Error('Модель не найдена');data.selections[chatId]=id;this.write(data)
+  select(chatId:string,id:string|null,cwd:string|null=null):void {
+    const {data}=this.read();if(id!==null&&!this.profiles(data,cwd).some(p=>p.id===id))throw new Error('Модель не найдена');data.selections[chatId]=id;this.write(data)
   }
-  setDefault(id:string|null,existingChats:string[]=[]):void {const {data}=this.read();if(id!==null&&!data.profiles.some(p=>p.id===id))throw new Error('Модель не найдена');for(const chatId of existingChats)if(!Object.hasOwn(data.selections,chatId))data.selections[chatId]=data.defaultModelId??null;data.defaultModelId=id;this.write(data)}
+  setDefault(id:string|null,existingChats:string[]=[]):void {const {data}=this.read();if(id!==null&&!this.profiles(data,null).some(p=>p.id===id))throw new Error('Модель не найдена');for(const chatId of existingChats)if(!Object.hasOwn(data.selections,chatId))data.selections[chatId]=data.defaultModelId??null;data.defaultModelId=id;this.write(data)}
   savePrompt(request:PromptSaveRequest,cwd:string|null):void {
     const {data,revision}=this.read();if(!request||request.revision!==revision)throw new Error('Настройки изменились. Перечитайте промпт.')
     if(request.scope!=='user'&&request.scope!=='project')throw new Error('Неизвестная область промпта')
@@ -71,18 +74,20 @@ export class StudioStore {
     this.write(data)
   }
   runtime(chatId:string,cwd:string,env:NodeJS.ProcessEnv=process.env,override?:string|null):{model?:string;authType?:ModelProfile['provider'];env:Record<string,string>;systemPrompt:string|{type:'preset';preset:'qwen_code';append:string}} {
-    const {data}=this.read(),p=data.profiles.find(p=>p.id===(override!==undefined?override:Object.hasOwn(data.selections,chatId)?data.selections[chatId]:data.defaultModelId)),prompt=data.projects[projectKey(cwd)]??data.prompt
+    const {data}=this.read(),p=[...data.profiles,...this.nativeModels(cwd)].find(p=>p.id===(override!==undefined?override:Object.hasOwn(data.selections,chatId)?data.selections[chatId]:data.defaultModelId)),prompt=data.projects[projectKey(cwd)]??data.prompt
     const bridge='Если нужно уточнение пользователя, задай вопрос обычным текстом. Интерактивный инструмент ask_user_question в этом интерфейсе не поддерживается.'
     const text=[prompt.text,bridge].filter(Boolean).join('\n\n')
     const result:{model?:string;authType?:ModelProfile['provider'];env:Record<string,string>;systemPrompt:string|{type:'preset';preset:'qwen_code';append:string}}={env:{},systemPrompt:prompt.mode==='replace'?text:{type:'preset',preset:'qwen_code',append:text}}
     if(!p)return result
     result.model=p.model;result.authType=p.provider
+    if('source' in p && p.source) return result
+    const stored=p as StoredModel
     const keyName=p.provider==='openai'?'OPENAI_API_KEY':p.provider==='anthropic'?'ANTHROPIC_API_KEY':'GEMINI_API_KEY'
     let key:string|undefined
     if(p.keySource==='environment'){key=env[p.envKey];if(!key)throw new Error(`Не найдена переменная ${p.envKey}. Перезапустите приложение после её настройки.`)}
     else if(p.keySource==='stored'){
-      if(!p.secret||!this.codec.available())throw new Error('Не удалось открыть сохранённый ключ. Введите его заново или используйте переменную окружения.')
-      try{key=this.codec.decrypt(Buffer.from(p.secret,'base64'))}catch{throw new Error('Не удалось расшифровать ключ модели. Введите его заново.')}
+      if(!stored.secret||!this.codec.available())throw new Error('Не удалось открыть сохранённый ключ. Введите его заново или используйте переменную окружения.')
+      try{key=this.codec.decrypt(Buffer.from(stored.secret!,'base64'))}catch{throw new Error('Не удалось расшифровать ключ модели. Введите его заново.')}
     }
     if(key)result.env[keyName]=key
     if(p.baseUrl)result.env[p.provider==='anthropic'?'ANTHROPIC_BASE_URL':'OPENAI_BASE_URL']=p.baseUrl

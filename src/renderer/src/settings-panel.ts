@@ -161,7 +161,7 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
       navigation.append(button)
     }
     if (draft) {
-      path.textContent = draft.view.path; path.title = draft.view.path
+      path.textContent = t('Изменяемый файл')+': '+draft.view.path; path.title = draft.view.path
       const term = search.value.trim().toLocaleLowerCase()
       const selected = SETTINGS_FIELDS.filter(field => term ? `${field.label} ${SETTINGS_HELP[field.key] ?? field.description ?? ''}`.toLocaleLowerCase().includes(term) : field.section === section)
       for (const definition of selected) fields.append(renderField(definition))

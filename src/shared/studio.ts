@@ -7,6 +7,7 @@ export type KeySource = 'inherit' | 'environment' | 'stored'
 export interface ModelProfile {
   id: string; label: string; model: string; provider: ModelProvider; baseUrl: string
   keySource: KeySource; envKey: string; hasKey: boolean
+  source?: SettingsScope | 'system'; sourcePath?: string; sourceRevision?: string
 }
 export interface StudioView {
   revision: string; defaultModelId?:string|null; profiles: ModelProfile[]; selectedModelId: string | null; secureStorage: boolean
@@ -14,7 +15,7 @@ export interface StudioView {
 }
 export interface ModelSaveRequest {
   revision: string; id: string | null; label: string; model: string; provider: ModelProvider; baseUrl: string
-  keySource: KeySource; envKey: string; apiKey?: string
+  keySource: KeySource; envKey: string; apiKey?: string; sourceRevision?: string
 }
 export interface PromptSaveRequest { revision: string; scope: SettingsScope; prompt: PromptConfig | null }
 export interface SlashCommand { name: string; description: string; kind: 'desktop' | 'skill' | 'qwen' }

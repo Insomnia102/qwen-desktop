@@ -166,6 +166,8 @@ try {
     this.open = false
   }
   const routes = {
+    chooseSkillTestWorkspace: 'choose-skill-test-workspace',
+    copySkillTestWorkspacePath: 'copy-skill-test-workspace-path',
     getSkills: 'get-skills',
     getStudio: 'get-studio',
     getSkillTests: 'get-skill-tests',
@@ -207,6 +209,20 @@ try {
   assert.equal(el('#test-report-delete').disabled, true)
   assert.equal(el('#test-history-clear').disabled, true)
   assert.equal((await h.invoke('clear-skill-test-history')).ok, false)
+  const activeRunId = (await h.invoke('get-skill-tests')).value.activeBatchId
+  await click('[data-suite]')
+  const scenarioTabs = all('[data-test-case]')
+  assert.ok(scenarioTabs.length > 1)
+  assert.equal(scenarioTabs[1].disabled, false)
+  scenarioTabs[1].click()
+  assert.equal(
+    el('#test-case-prompt').value,
+    (await h.invoke('get-skill-tests')).value.suites[0].cases[1].prompt
+  )
+  assert.equal(el('#test-case-prompt').closest('fieldset').disabled, true)
+  await click('[data-test-run="' + activeRunId + '"]')
+  await wait(() => el('#test-dialogue-reply'))
+
   const textarea = el('.test-live-reply textarea')
   textarea.focus()
   fill('.test-live-reply textarea', 'draft reply')
