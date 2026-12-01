@@ -148,17 +148,28 @@ export class SettingsStore {
   }
   connectionConfigured(cwd:string|null,env:NodeJS.ProcessEnv=process.env,modelOverride?:string):boolean {
     let auth:unknown,model:unknown,key:unknown
-    const providers:Record<string,unknown>={}
+    const providers:Record<string,unknown>={},configuredEnv:Record<string,string>={}
     for(const layer of this.layers(cwd)){
-      auth=get(layer.document.data,'security.auth.selectedType')??auth;model=get(layer.document.data,'model.name')??model;key=get(layer.document.data,'security.auth.apiKey')??key
+      auth=get(layer.document.data,'security.auth.selectedType')??auth
+      model=get(layer.document.data,'model.name')??model
+      key=get(layer.document.data,'security.auth.apiKey')??key
       const value=get(layer.document.data,'modelProviders');if(object(value))Object.assign(providers,value)
+      const variables=get(layer.document.data,'env')
+      if(object(variables))for(const [name,value] of Object.entries(variables)){
+        if(typeof value==='string' && !['__proto__','constructor','prototype'].includes(name))configuredEnv[name]=value
+      }
     }
     if(auth==='qwen-oauth')return existsSync(join(dirname(this.userPath),'oauth_creds.json'))
-    model=modelOverride??model??env.OPENAI_MODEL??env.ANTHROPIC_MODEL??env.GEMINI_MODEL
+    // Qwen resolves process variables before settings.env. Keep the merge local:
+    // reading one project's credentials must not modify the parent process.
+    const effectiveEnv:NodeJS.ProcessEnv={...configuredEnv,...env}
+    model=modelOverride??model??effectiveEnv.OPENAI_MODEL??effectiveEnv.ANTHROPIC_MODEL??effectiveEnv.GEMINI_MODEL
     const route=Object.values(providers).flatMap(p=>Array.isArray(p)?p:[]).find(p=>object(p)&&p.id===model)
-    const routeKey=object(route)&&(route.apiKey||typeof route.envKey==='string'&&env[route.envKey])
-    const hasKey=Boolean(key||routeKey||env.OPENAI_API_KEY||env.ANTHROPIC_API_KEY||env.GEMINI_API_KEY)
-    return hasKey&&Boolean(model||auth)
+    const present=(value:unknown):boolean=>typeof value==='string' && Boolean(value.trim())
+    const hasKey=object(route)&&typeof route.envKey==='string' && route.envKey
+      ? present(effectiveEnv[route.envKey])
+      : [key,object(route)?route.apiKey:undefined,effectiveEnv.OPENAI_API_KEY,effectiveEnv.ANTHROPIC_API_KEY,effectiveEnv.GEMINI_API_KEY].some(present)
+    return Boolean(hasKey&&(model||auth))
   }
   approvalMode(cwd: string | null): ApprovalMode {
     let value: unknown = 'auto'
