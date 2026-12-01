@@ -75,6 +75,7 @@
     "src/main/skill-test-runner.ts",
     "src/main/skill-tests-service.ts",
     "src/main/skill-tests-store.ts",
+    "src/main/skill-workspaces.ts",
     "src/main/skills-store.ts",
     "src/main/studio-store.ts",
     "src/main/transcript.ts",
@@ -111,6 +112,7 @@
     "src/shared/core-tools.ts",
     "src/shared/desktop.ts",
     "src/shared/i18n.ts",
+    "src/shared/lab-results.ts",
     "src/shared/mcp.ts",
     "src/shared/qwen.ts",
     "src/shared/settings-help.ts",
@@ -127,6 +129,7 @@
     "tests/history-store.test.mjs",
     "tests/i18n.test.mjs",
     "tests/lab-ui-fixtures.mjs",
+    "tests/lab-workbench.test.mjs",
     "tests/legal-packaging.test.mjs",
     "tests/load-history-store.mjs",
     "tests/load-typescript.mjs",
@@ -164,6 +167,8 @@
     "tests/ui-studio.mjs",
     "tests/window-close.test.mjs",
     "tests/workdirs-tools.test.mjs",
+    "tests/workspace-cleanup.test.mjs",
+    "tests/workspace-location.test.mjs",
     "tsconfig.ci.json",
     "types/ci-assets.d.ts"
   ]

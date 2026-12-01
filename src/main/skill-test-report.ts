@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { Marked, type Tokens } from 'marked'
 import type { UiLanguage } from '../shared/desktop'
+import {
+  comparisonPairs,
+  evidenceLabel as readableEvidenceLabel,
+  resultScore,
+  variantLabel
+} from '../shared/lab-results'
 import { t } from '../shared/i18n'
 import type { SkillTestBatch, SkillTestCaseResult } from '../shared/skill-tests'
 
@@ -93,12 +99,22 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
   const cases = batch.cases
     .map((c, index) => {
       const prefix = 'case-' + (index + 1),
-        scenario = batch.suiteSnapshot?.cases.find((s) => s.id === c.id)
+        scenario = batch.suiteSnapshot?.cases.find((s) => s.id === (c.scenarioId ?? c.id))
       const evidenceIds = new Map(
         (c.evidence ?? []).map((e, i) => [e.id, prefix + '-evidence-' + (i + 1)])
       )
       const evidenceLabel = (kind: string, id: string): string =>
-        escape(tr(kind === 'tool' ? 'Результат инструмента' : 'Сообщение')) + ' · ' + escape(id)
+        escape(
+          readableEvidenceLabel(
+            {
+              id,
+              kind: kind === 'tool' ? 'tool' : 'message',
+              text: c.evidence?.find((e) => e.id === id)?.text ?? ''
+            },
+            c.evidence?.findIndex((e) => e.id === id) ?? 0,
+            language
+          )
+        )
       const assessments = (c.assessments ?? [])
         .map(
           (a) =>
@@ -108,7 +124,11 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
             escape(a.criterion) +
             '</strong></div><p>' +
             escape(a.reason) +
-            '</p><div class="citations">' +
+            '</p><details class="citations-group"><summary>' +
+            escape(tr('Доказательства')) +
+            ' (' +
+            a.evidenceIds.length +
+            ')</summary><div class="citations">' +
             a.evidenceIds
               .map((id) => {
                 const e = c.evidence?.find((e) => e.id === id),
@@ -118,7 +138,7 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
                   : '<span>' + escape(id) + '</span>'
               })
               .join(' ') +
-            '</div></article>'
+            '</div></details></article>'
         )
         .join('')
       const dialogue = (c.dialogue ?? [])
@@ -131,11 +151,13 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
               tr(
                 m.source === 'initial'
                   ? 'Начальная задача'
-                  : m.source === 'actor'
-                    ? 'ИИ-пользователь'
-                    : m.role === 'assistant'
-                      ? 'Проверяемый агент'
-                      : 'Вы'
+                  : m.source === 'assisted'
+                    ? 'Вы с помощью ИИ'
+                    : m.source === 'actor'
+                      ? 'ИИ-пользователь'
+                      : m.role === 'assistant'
+                        ? 'Проверяемый агент'
+                        : 'Вы'
               )
             ) +
             '<time>' +
@@ -179,6 +201,7 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
         prefix +
         '"><div class="case-title"><h2>' +
         escape(c.name) +
+        (c.variant ? ' · ' + escape(variantLabel(batch, c, language)) : '') +
         '</h2>' +
         status(c.status) +
         '</div><p class="muted">' +
@@ -187,6 +210,7 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
         duration(c) +
         (c.tokens === undefined ? '' : ' · ' + escape(tr('Токены')) + ': ' + escape(c.tokens)) +
         '</p>' +
+        (c.workspaceDirectory ? '<p class="muted">' + escape(tr('Путь рабочей папки')) + ': <code>' + escape(c.workspaceDirectory) + '</code></p>' : '') +
         budget +
         (c.error ? '<p class="error-box">' + escape(c.error) + '</p>' : '') +
         (c.stopReason ? '<p class="notice">' + escape(tr(c.stopReason)) + '</p>' : '') +
@@ -220,6 +244,19 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
               : '') +
             '</details>'
           : '') +
+        (c.manualReview
+          ? '<article class="manual-review"><h3>' +
+            escape(tr('Ручная проверка')) +
+            '</h3>' +
+            status(c.manualReview.verdict) +
+            '<p>' +
+            escape(c.manualReview.comment) +
+            '</p><time>' +
+            date(c.manualReview.at) +
+            '</time><p class="muted">' +
+            escape(tr('Ручной вердикт сохраняется отдельно от автоматической оценки.')) +
+            '</p></article>'
+          : '') +
         (assessments
           ? '<h3>' + escape(tr('Оценка ИИ по требованиям')) + '</h3>' + assessments
           : '') +
@@ -237,11 +274,16 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
             '</tbody></table></div>'
           : '') +
         (dialogue
-          ? '<h3>' +
+          ? '<details class="dialogue-history"' +
+            (c.status === 'running' ? ' open' : '') +
+            '><summary>' +
             escape(tr('Тестовый диалог')) +
-            '</h3><div class="conversation">' +
+            ' (' +
+            (c.dialogue?.length ?? 0) +
+            ')' +
+            '</summary><div class="conversation">' +
             dialogue +
-            '</div>'
+            '</div></details>'
           : c.answer
             ? '<h3>' +
               escape(tr('Ответ')) +
@@ -280,31 +322,71 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
             '</details>'
           : '') +
         ((c.evidence?.length ?? 0) > 0
-          ? '<h3>' +
+          ? '<details class="evidence-group"><summary>' +
             escape(tr('Основания оценки: сообщения и результаты инструментов')) +
-            '</h3><div class="evidence-list">' +
+            ' (' +
+            c.evidence!.length +
+            ')' +
+            '</summary><div class="evidence-list">' +
             c
               .evidence!.map(
                 (e) =>
-                  '<article class="evidence" id="' +
+                  '<details class="evidence" id="' +
                   evidenceIds.get(e.id) +
-                  '"><header>' +
+                  '"><summary>' +
                   evidenceLabel(e.kind, e.id) +
-                  '</header><pre>' +
+                  '</summary><pre>' +
                   escape(e.text) +
                   '</pre><a href="#' +
                   prefix +
                   '">↑ ' +
                   escape(tr('К сценарию')) +
-                  '</a></article>'
+                  '</a></details>'
               )
               .join('') +
-            '</div>'
+            '</div></details>'
           : '') +
         '</section>'
       )
     })
     .join('')
+  const pairs = comparisonPairs(batch)
+  const comparison = pairs.length
+    ? '<section class="case comparison"><h2>' +
+      escape(tr('Сравнение результатов')) +
+      '</h2><p class="muted">' +
+      escape(
+        tr(
+          'Один прогон — наблюдение, а не доказательство превосходства. Сравнивайте отдельные требования и повторяйте сценарии.'
+        )
+      ) +
+      '</p><div class="table-scroll"><table><thead><tr>' +
+      ['Сценарии', 'Вариант', 'Статус', 'Проверки', 'Время', 'Токены']
+        .map((s) => '<th>' + escape(tr(s)) + '</th>')
+        .join('') +
+      '</tr></thead><tbody>' +
+      pairs
+        .flatMap((pair) =>
+          [pair.candidate, pair.reference].map(
+            (r) =>
+              '<tr><td>' +
+              escape(pair.name) +
+              '</td><td>' +
+              escape(variantLabel(batch, r, language)) +
+              '</td><td>' +
+              status(r.status) +
+              '</td><td>' +
+              escape(resultScore(r)) +
+              '</td><td>' +
+              duration(r) +
+              '</td><td>' +
+              escape(r.tokens ?? '—') +
+              '</td></tr>'
+          )
+        )
+        .join('') +
+      '</tbody></table></div></section>'
+    : ''
   const mode = batch.suiteSnapshot?.permissionMode
   const permissions =
     mode === 'yolo'
@@ -329,6 +411,9 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
     escape(batch.skillName) +
     ' · ' +
     escape(batch.modelLabel) +
+    (batch.reviewerModelLabel
+      ? ' · ' + escape(tr('Модель проверяющего')) + ': ' + escape(batch.reviewerModelLabel)
+      : '') +
     ' · ' +
     escape(permissions) +
     '</p><p class="muted">' +
@@ -337,7 +422,14 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
     date(batch.finishedAt) +
     '</p><p class="muted">' +
     escape(tr('Отчёт — снимок прогона на момент экспорта.')) +
-    '</p><div class="stats">' +
+    '</p>' +
+    (batch.workspaceDirectory ? '<p class="muted">' + escape(tr('Путь рабочей папки')) + ': <code>' + escape(batch.workspaceDirectory) + '</code></p>' : '') +
+    (batch.workspacesClearedAt
+      ? '<p class="notice workspace-cleared">' +
+        escape(tr('Рабочие файлы прогона очищены. Отчёт, диалог и доказательства сохранены.')) +
+        '</p>'
+      : '') +
+    '<div class="stats">' +
     stat('Сценарии', batch.cases.length) +
     stat('Пройден', batch.cases.filter((c) => c.status === 'passed').length) +
     stat('Не пройден', batch.cases.filter((c) => c.status === 'failed').length) +
@@ -365,6 +457,7 @@ export function skillTestReportHTML(batch: SkillTestBatch, language: UiLanguage)
       )
       .join('') +
     '</nav>' +
+    comparison +
     cases +
     '<footer>Qwen Desktop · Skills Lab</footer></main></body></html>'
   )

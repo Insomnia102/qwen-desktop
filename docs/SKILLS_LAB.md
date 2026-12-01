@@ -4,6 +4,29 @@
 
 ## Русский
 
+### Рабочая среда Lab: модели, управление и сравнения
+
+- **Модели CLI** из пользовательского и проектного `settings.json` появляются в списках автоматически с пометкой CLI. В панели моделей можно изменить название и API-адрес такой модели: сохраняется её исходный файл, а ключи, комментарии и дополнительные параметры остаются. Системные записи доступны только для просмотра. Для изменения ID/протокола создайте отдельный профиль. Перезагрузка списка перечитывает внешние изменения; основной список также обновляется при возвращении в окно приложения. Профили Desktop хранятся отдельно и не копируют ключи CLI.
+- В обычных настройках выбирайте **Для всех проектов** или **Для текущей папки**. Внизу показан изменяемый файл. Настройки Lab наследуют действующую конфигурацию, но hooks, MCP и автоматическая память контролируются тестовым окружением. Изменения временной конфигурации прогона не перезаписывают конфигурацию обычной CLI.
+- **Модель проверяющего** выбирается отдельно в наборе. «Как у проверяемого агента» сохраняет прежнее поведение. ИИ-пользователь использует проверяемую модель. Точные проверки файлов/JSON от выбора проверяющего не зависят. Отчёт сохраняет названия обеих моделей.
+- В режиме **Вместе с ИИ** каждый вопрос ждёт решения человека. Можно ответить самостоятельно либо нажать **Предложить ответ с ИИ**, поправить предложение и отправить. Генерация предложения сама не продолжает диалог. Предложение также можно раскрыть и подставить отдельной кнопкой; ввод, изменённый во время генерации, не заменяется. Полностью автоматический режим остаётся отдельным выбором.
+- Во время прогона откройте **Условия этого запуска** в карточке сценария: запрос, роль пользователя, требования, файлы и проверки взяты из снимка. Можно открыть набор и переключать сценарии для просмотра; изменение условий текущего прогона заблокировано. Редактируйте набор после завершения — правки применятся к следующему запуску.
+- После завершения доступна **Ручная проверка**: «Всё хорошо» или «Есть проблема», с комментарием. Она сохраняется после перезапуска и экспортируется в HTML отдельно от автоматической оценки. Исходный статус и доказательства не заменяются.
+- В интерфейсе и HTML доказательства называются **Сообщение 1**, **Результат инструмента 2 · имя инструмента**. Ссылки по каждому требованию, полный диалог и сами результаты можно раскрывать отдельно. Старые внутренние ID `e1` и т. п. сохраняются для совместимости ссылок. Состояние раскрытия интерфейса сохраняется при обновлениях текущей панели.
+
+В поле **Что проверяем** доступны обычный прогон и два вида сравнений:
+
+| Сравнение | Что выполняется |
+| --- | --- |
+| Со скиллом / без скилла | Одинаковые начальная задача, входные файлы, модель и требования. В варианте без скилла основной SKILL.md и регистрация скилла отсутствуют, инструмент `skill` выключен. Вспомогательные ресурсы обоим вариантам предоставляются в `skill-resources/`; основной SKILL.md туда не копируется. |
+| Сравнить две версии скилла | Выберите тестируемый пакет и другую, отдельно установленную версию. Оба пакета копируются в снимки, варианты выполняются в отдельных сессиях и папках. |
+
+Каждый сценарий выполняется последовательно два раза; shell и MCP могут дважды обращаться к внешним системам. Состояние внешней job/сервера не восстанавливается. Используйте повторяемые тестовые данные. Диалоги с ИИ-пользователем адаптивны и могут различаться между вариантами. Один парный прогон не является статистическим доказательством пользы: смотрите отдельные критерии и повторяйте проверки. Проверка загрузки скилла не подходит для сравнения полезности и должна быть удалена из таких наборов.
+
+В сводке сравнения показаны статус, количество выполненных проверок/требований, время и доступная статистика токенов проверяемого агента. Отсутствие статистики обозначено «—»; это не нулевой расход. Время включает диалог и оценку; токены служебных ролей не входят в этот счётчик. Ручной вердикт не меняет счёт автоматических проверок. Параметры, снимки и полные результаты каждого варианта доступны ниже.
+
+Экспорт наборов сохраняет режим сравнения. Для сравнения версий ссылка переносится по имени пакета; перед импортом установите оба скилла. Профили моделей между компьютерами не переносятся — выберите их после импорта.
+
 ### Первый запуск
 
 1. Откройте рабочую папку и подключите модель обычным способом.
@@ -42,6 +65,16 @@
 Ограничения: до 20 требований и 40 ответов агента на сценарий; по умолчанию новые диалоговые сценарии допускают 32 ответа. Активное выполнение — 15–7200 секунд, ожидание каждого ручного ответа — отдельно 30–7200 секунд. Время ручного ожидания не уменьшает активный бюджет. Вызов каждой служебной роли ограничен 90 секундами. Для десятиминутной внешней job оставьте запас активного времени, например 1800 секунд. Для длинных диалогов контекст служебных ролей сокращается с сохранением начала и последних событий; отсутствие доказательств должно приводить к ручной проверке.
 
 История содержит все сохранённые ходы диалога в рамках лимита, до 200 фрагментов доказательств по 2000 символов, обычный ограниченный журнал и файлы. Длинные сообщения/события сокращаются, что отмечается в отчёте. После закрытия панели тест продолжается. При закрытии приложения он отменяется или восстанавливается как прерванный; автоматическое продолжение прерванного теста пока не предусмотрено.
+
+### Очистка рабочих папок без удаления истории
+
+В верхней панели Lab нажмите **Очистить рабочие папки**, чтобы удалить рабочие каталоги всех завершённых прогонов. В открытом отчёте есть **Очистить файлы прогона** — только для выбранного прогона. Активные прогоны защищены. Массовая очистка также убирает оставшиеся каталоги прогонов без отчёта после сбоев.
+
+Удаляются тестовые копии скиллов, скачанные репозитории и все созданные внутри прогона файлы. Перед очисткой сохраните нужные артефакты и установите нужный результат Skill Creator. Исходные проекты, установленные скиллы, наборы сценариев, отчёты, диалоги, доказательства и ручные оценки сохраняются. Очистка необратима для удалённых рабочих файлов. Внешние job/серверы и файлы, созданные инструментами вне рабочей папки Lab, не очищаются.
+
+После очистки отчёт помечен соответствующим сообщением. Его можно читать и экспортировать в HTML/JSON; пути артефактов остаются как запись результата, но просмотр/открытие удалённых файлов и установка удалённого результата Creator недоступны. Новые запуски набора по-прежнему работают: они создают новые папки из исходного скилла.
+
+Операция идёт асинхронно и не блокирует главный процесс на рекурсивном удалении. Панель можно закрыть после подтверждения — очистка продолжится, пока приложение работает. Новый запуск Lab и конфликтующее удаление истории ждут завершения очистки. При ошибках показывается частичный результат; проблемные каталоги можно очистить повторно. Во время очистки не завершайте само приложение, если хотите дождаться полного результата.
 
 ### История и лимиты
 
@@ -106,6 +139,29 @@ work-cache/
 Файлы остаются на диске. `.git`, `node_modules`, виртуальные Python-окружения и распространённые кэши скрыты по умолчанию. Эти же правила исключения применяются при импорте и подготовке тестового снимка: не скрывайте ресурсы, необходимые для выполнения сценариев. SKILL.md и `.skillignore` остаются видимыми. Снимок/импорт ограничен 512 МБ и 50 000 файлов/папок; превышение даёт понятную ошибку, исходный пакет сохраняется.
 
 ## English
+
+### Workspace cleanup
+
+Use **Clear workspaces** in the Lab toolbar to remove completed run directories, or **Clear run files** in a report to clean just that run. Active runs are protected. Bulk cleanup also removes orphaned run folders left after interruptions.
+
+This deletes test skill snapshots, downloaded repositories and all generated workspace files. Save required artifacts and install required Skill Creator output first. Source projects, installed skills, suites, reports, conversations, evidence and human reviews are retained. External jobs and files created outside Lab workspaces are not cleaned. The operation cannot restore deleted files.
+
+Cleaned reports remain readable and exportable, with artifact paths retained as historical metadata; deleted file previews, workspace opening and Creator installation are disabled. Future runs create fresh workspaces from the source skill. Removal is asynchronous; closing the Lab panel does not cancel it, but quitting the app can interrupt it. Conflicting launches/history deletion are blocked during cleanup. Partial failures are reported and can be retried.
+
+### Lab workbench
+
+Native CLI model catalogues are loaded automatically from effective user/project settings. CLI profiles are labelled; editing their name or endpoint updates the original JSONC settings while preserving credentials, comments and other fields. System entries are read-only. Desktop profiles remain separate. Refresh the model panel to read external edits; the main selector also refreshes on window focus.
+
+Select a separate **Reviewer model**, or keep **Same as the tested agent**. The actor uses the tested model. **Human + AI** waits at each question: request an AI suggestion, review/edit it, then send. Generating a suggestion never sends it automatically or overwrites text typed while it was generating.
+
+During a run, **Conditions for this run** displays the immutable scenario snapshot, including requirements, inputs and checks. Open a suite and switch scenario tabs to inspect it while running; edit it after completion for the next run. **Human review** stores a good/problem verdict and comment separately from automated findings, persists across restarts and appears in HTML.
+
+The report groups conversations, citations and tool results in collapsible sections, with descriptive labels such as **Tool result 2 · run_shell_command**. Internal legacy evidence IDs remain valid. Live updates preserve open/closed sections.
+
+Choose **With skill / without skill** to run each scenario twice with matching task, model, fixtures and criteria. The baseline has no tested skill registration or primary SKILL.md, and the `skill` tool is excluded. Supporting files are made available to both variants in `skill-resources/`, excluding the primary SKILL.md. Choose **Compare two skill versions** to select another separately installed package; both versions are snapshotted. Each variant uses a fresh session and workspace. Skill-loading checks cannot be used to measure usefulness.
+
+Comparisons are sequential and can perform external shell/MCP operations twice; remote state is not reset. Adaptive user conversations can differ. One pair is an observation, not statistical proof. The summary shows per-variant status, fulfilled checks/requirements, duration and available agent token counts. Missing usage is shown as “—”; helper-role tokens are not counted, and duration includes dialogue and review. Inspect individual criteria and repeat cases. Suite export preserves comparison modes and resolves reference packages by name on import; model profiles remain device-local.
+
 
 **Dialogue testing:** install your own skill through Skills, then create a suite or use **Generate scenarios with AI**. Built-in demo installers have been removed. Select **I will test manually** to answer follow-up questions yourself and press **Finish and evaluate** when ready. Select **AI tests it** to let a separate model role answer adaptively, ask clarifying questions and wait for terminal outcomes. It can request human help and then continue automatically.
 

@@ -15,6 +15,7 @@ import type {
 import { el, button, field, input, select, panel, confirmAction } from './panel-kit'
 import { renderMarkdown } from './markdown'
 import { getLanguage } from '../../shared/i18n'
+import { comparisonPairs, resultScore, variantLabel } from '../../shared/lab-results'
 import { dialogueFields, dialogueReport } from './skill-dialogue-ui'
 const value = <T>(r: Reply<T>): T => {
   if (!r.ok) throw Error(r.error)
@@ -73,6 +74,7 @@ export function openSkillTests(
     creator = button(t('Создать skill с ИИ')),
     planner = button(t('Составить сценарии с ИИ')),
     clearHistory = button(t('Очистить историю')),
+    clearWorkspaces = button(t('Очистить рабочие папки')),
     list = el('nav', 'studio-list'),
     detail = el('section', 'studio-detail'),
     save = button(t('Сохранить')),
@@ -89,7 +91,8 @@ export function openSkillTests(
   cancel.id = 'test-run-cancel'
   planner.id = 'test-planner'
   clearHistory.id = 'test-history-clear'
-  toolbar.append(add, planner, importButton, creator, clearHistory)
+  clearWorkspaces.id = 'test-workspaces-clear'
+  toolbar.append(add, planner, importButton, creator, clearWorkspaces, clearHistory)
   p.header.append(toolbar)
   p.body.append(list, detail)
   p.footer.prepend(save, discard, runOne, run, cancel)
@@ -109,7 +112,8 @@ export function openSkillTests(
     queue: Promise<unknown> = Promise.resolve(),
     unsubscribe: (() => void) | undefined,
     refreshing = false,
-    again = false
+    again = false,
+    cleanupRequested = false
   const replyDrafts = new Map<string, string>()
   let plannerDraft = {
     skill: '',
@@ -126,7 +130,12 @@ export function openSkillTests(
     timeoutSeconds: 300
   }
   function controls(): void {
-    const active = Boolean(view.activeBatchId) || Boolean(view.planning)
+    const executing = Boolean(view.activeBatchId) || Boolean(view.planning)
+    const active = executing || Boolean(view.cleaning) || cleanupRequested
+    clearWorkspaces.disabled = Boolean(view.cleaning) || Boolean(view.planning) || cleanupRequested
+    clearWorkspaces.dataset.unavailable = String(clearWorkspaces.disabled)
+    clearWorkspaces.textContent =
+      view.cleaning || cleanupRequested ? t('Очищаем рабочие папки…') : t('Очистить рабочие папки')
     for (const b of [add, importButton, creator, planner, clearHistory]) {
       b.disabled = active
       b.dataset.unavailable = String(active)
@@ -135,8 +144,8 @@ export function openSkillTests(
     clearHistory.dataset.unavailable = String(clearHistory.disabled)
     save.hidden = discard.hidden = run.hidden = runOne.hidden = mode !== 'suite' || !draft
     save.disabled = discard.disabled = run.disabled = runOne.disabled = active
-    cancel.hidden = !active
-    cancel.disabled = !active
+    cancel.hidden = !executing
+    cancel.disabled = !executing
     detail.querySelectorAll<HTMLFieldSetElement>('[data-test-edit]').forEach((f) => {
       f.disabled = active
       f.dataset.readonly = String(active)
@@ -146,7 +155,7 @@ export function openSkillTests(
   function modelsControl(selected: string | null): HTMLSelectElement {
     const s = select([
       ['', t('Модель по умолчанию')],
-      ...models.map((m) => [m.id, m.label] as const)
+      ...models.map((m) => [m.id, (m.source ? 'CLI · ' : '') + m.label] as const)
     ])
     s.value = selected ?? ''
     return s
@@ -271,6 +280,23 @@ export function openSkillTests(
       nav()
     })
   }
+  function workspacePath(path: string): HTMLElement {
+    const box = el('div', 'lab-workspace-path'),
+      text = input(path),
+      copy = button(t('Копировать путь'))
+    text.readOnly = true
+    text.title = path
+    text.setAttribute('aria-label', t('Путь рабочей папки'))
+    copy.disabled = !path
+    copy.onclick = () =>
+      void api
+        .copySkillTestWorkspacePath(path)
+        .then(value)
+        .then(() => p.status(t('Путь скопирован')))
+        .catch((error) => p.status(error instanceof Error ? error.message : String(error), true))
+    box.append(text, copy)
+    return box
+  }
   function renderSuite(): void {
     detail.replaceChildren()
     form = undefined
@@ -345,7 +371,108 @@ export function openSkillTests(
     }
     field(row, t('Название набора'), name)
     field(row, t('Skill'), skillSelect)
-    field(row, t('Модель'), model)
+    field(row, t('Проверяемая модель'), model)
+    const reviewer = modelsControl(current.reviewerModelProfileId ?? null)
+    reviewer.options[0].text = t('Как у проверяемого агента')
+    reviewer.id = 'test-reviewer-model'
+    reviewer.onchange = () => {
+      current.reviewerModelProfileId = reviewer.value || null
+      mark()
+    }
+    field(
+      row,
+      t('Модель проверяющего'),
+      reviewer,
+      t(
+        'Оценивает требования по сохранённым доказательствам. Может отличаться от проверяемой модели.'
+      )
+    )
+    const workspace = el('section', 'lab-workspace-setting'),
+      workspaceButtons = el('div', 'mcp-actions'),
+      chooseWorkspace = button(t('Выбрать папку')),
+      resetWorkspace = button(t('По умолчанию'))
+    workspace.id = 'test-workspace-setting'
+    chooseWorkspace.id = 'test-workspace-choose'
+    resetWorkspace.id = 'test-workspace-reset'
+    resetWorkspace.disabled = !current.workspaceRoot
+    chooseWorkspace.onclick = () =>
+      void api
+        .chooseSkillTestWorkspace()
+        .then(value)
+        .then((path) => {
+          if (!path) return
+          current.workspaceRoot = path
+          mark()
+          renderSuite()
+        })
+        .catch((error) => p.status(error instanceof Error ? error.message : String(error), true))
+    resetWorkspace.onclick = () => {
+      current.workspaceRoot = null
+      mark()
+      renderSuite()
+    }
+    workspaceButtons.append(chooseWorkspace, resetWorkspace)
+    workspace.append(
+      el('h4', '', t('Рабочие папки тестов')),
+      workspacePath(current.workspaceRoot ?? view.defaultWorkspaceRoot ?? ''),
+      workspaceButtons,
+      el(
+        'p',
+        'mcp-help',
+        current.workspaceRoot
+          ? t(
+              'В выбранной папке создаются отдельные каталоги qwen-desktop-tests для каждого прогона.'
+            )
+          : t('Используется папка Lab по умолчанию. Каждый прогон получает отдельный каталог.')
+      )
+    )
+    const comparison = select([
+      ['none', t('Обычный прогон')],
+      ['without-skill', t('Со скиллом / без скилла')],
+      ['versions', t('Сравнить две версии скилла')]
+    ])
+    comparison.id = 'test-comparison-mode'
+    comparison.value = current.comparison?.kind ?? 'none'
+    comparison.onchange = () => {
+      current.comparison =
+        comparison.value === 'without-skill'
+          ? { kind: 'without-skill' }
+          : comparison.value === 'versions'
+            ? { kind: 'versions', scope: current.scope, skillId: current.skillId }
+            : undefined
+      mark()
+      renderSuite()
+    }
+    field(
+      row,
+      t('Что проверяем'),
+      comparison,
+      t(
+        'Сравнение запускает каждую задачу дважды. Shell и MCP могут выполнять внешние операции два раза.'
+      )
+    )
+    if (current.comparison?.kind === 'versions') {
+      const reference = select(
+        skills.filter((s) => s.enabled).map((s) => [s.scope + ':' + s.id, s.name] as const)
+      )
+      reference.id = 'test-reference-skill'
+      reference.value = current.comparison.scope + ':' + current.comparison.skillId
+      reference.onchange = () => {
+        const s = skills.find((s) => s.scope + ':' + s.id === reference.value)
+        if (s) {
+          current.comparison = { kind: 'versions', scope: s.scope, skillId: s.id }
+          mark()
+        }
+      }
+      field(
+        row,
+        t('Версия для сравнения'),
+        reference,
+        t(
+          'Установите предыдущую версию отдельным пакетом. Оба пакета сохраняются в снимке прогона.'
+        )
+      )
+    }
     field(
       row,
       t('Способ запуска'),
@@ -354,7 +481,18 @@ export function openSkillTests(
         'Явный запуск проверяет выполнение. Автовыбор проверяет, догадается ли модель загрузить skill.'
       )
     )
-    fields.append(row)
+    const guide = el('aside', 'lab-guide')
+    guide.append(
+      el('strong', '', t('От задачи — к проверенному сценарию')),
+      el(
+        'p',
+        '',
+        t(
+          '1. Выберите скилл и модели. 2. Опишите диалог и ожидаемый результат. 3. Запустите и проверьте доказательства.'
+        )
+      )
+    )
+    fields.append(guide, row, workspace)
     const advanced = el('details', 'mcp-advanced'),
       settings = el('div', 'test-config-grid')
     advanced.append(el('summary', '', t('Ограничения и разрешения')), settings)
@@ -417,7 +555,7 @@ export function openSkillTests(
     }
     const addCase = button(t('+ Сценарий'))
     addCase.id = 'test-case-add'
-    addCase.disabled = current.cases.length >= 20
+    addCase.disabled = current.cases.length >= 20 || Boolean(view.activeBatchId)
     addCase.onclick = () => {
       const next = newCase()
       current.cases.push(next)
@@ -426,7 +564,7 @@ export function openSkillTests(
       renderSuite()
     }
     cases.append(addCase)
-    fields.append(cases)
+    main.prepend(cases)
     const scenario = current.cases.find((c) => c.id === caseId) ?? current.cases[0]
     caseId = scenario.id
     const caseName = input(scenario.name),
@@ -648,6 +786,12 @@ export function openSkillTests(
       focused = detail.querySelector<HTMLTextAreaElement>('textarea[data-dialogue-input]:focus'),
       focusId = focused?.id,
       selection = focused ? [focused.selectionStart, focused.selectionEnd] : undefined
+    const disclosure = new Map(
+      Array.from(detail.querySelectorAll<HTMLDetailsElement>('details[data-key]')).map((d) => [
+        d.dataset.key!,
+        d.open
+      ])
+    )
     const open = new Set(
       Array.from(detail.querySelectorAll<HTMLDetailsElement>('details[open]')).map(
         (n) => n.dataset.key ?? ''
@@ -659,7 +803,7 @@ export function openSkillTests(
       exportButton = button(t('HTML-отчёт')),
       remove = button(t('Удалить прогон'), 'button button-danger')
     remove.id = 'test-report-delete'
-    remove.disabled = view.activeBatchId === batch.id
+    remove.disabled = view.activeBatchId === batch.id || Boolean(view.cleaning) || cleanupRequested
     remove.onclick = () =>
       confirmAction(
         t('Удалить этот прогон?'),
@@ -679,7 +823,21 @@ export function openSkillTests(
         .exportSkillTestRun(batch.id)
         .then(value)
         .catch((error) => p.status(String(error), true))
-    heading.append(el('h3', '', batch.name), exportButton, remove)
+    const cleanup = button(t('Очистить файлы прогона'))
+    cleanup.id = 'test-run-workspaces-clear'
+    cleanup.disabled =
+      batch.status === 'running' ||
+      Boolean(batch.workspacesClearedAt) ||
+      Boolean(view.cleaning) ||
+      cleanupRequested
+    cleanup.onclick = () => confirmCleanup(batch.id)
+    heading.append(el('h3', '', batch.name), exportButton, cleanup, remove)
+    const saved = view.suites.find((s) => s.id === batch.suiteId)
+    if (saved) {
+      const edit = button(t('Открыть набор'))
+      edit.onclick = () => void chooseSuite(saved)
+      heading.append(edit)
+    }
     detail.append(
       heading,
       el(
@@ -688,6 +846,56 @@ export function openSkillTests(
         `${batch.modelLabel} · ${t(statusNames[batch.status] ?? batch.status)} · ${batch.cases.filter((c) => c.status === 'passed').length}/${batch.cases.length}`
       )
     )
+    if (batch.workspaceDirectory) detail.append(workspacePath(batch.workspaceDirectory))
+    if (batch.workspacesClearedAt)
+      detail.append(
+        el(
+          'p',
+          'lab-workspace-notice',
+          t('Рабочие файлы прогона очищены. Отчёт, диалог и доказательства сохранены.')
+        )
+      )
+    const pairs = comparisonPairs(batch)
+    if (pairs.length) {
+      const comparison = el('section', 'lab-comparison')
+      comparison.append(
+        el('h3', '', t('Сравнение результатов')),
+        el(
+          'p',
+          'mcp-help',
+          t(
+            'Один прогон — наблюдение, а не доказательство превосходства. Сравнивайте отдельные требования и повторяйте сценарии.'
+          )
+        )
+      )
+      const table = el('table')
+      const head = el('tr')
+      for (const label of ['Сценарии', 'Вариант', 'Статус', 'Проверки', 'Время', 'Токены'])
+        head.append(el('th', '', t(label)))
+      table.append(head)
+      for (const pair of pairs)
+        for (const r of [pair.candidate, pair.reference]) {
+          const tr = el('tr')
+          for (const text of [
+            pair.name,
+            variantLabel(batch, r),
+            t(statusNames[r.status] ?? r.status),
+            resultScore(r),
+            r.durationMs === undefined ? '—' : (r.durationMs / 1000).toFixed(1) + ' s',
+            r.tokens === undefined ? '—' : String(r.tokens)
+          ])
+            tr.append(el('td', '', text))
+          table.append(tr)
+        }
+      const scroll = el('div', 'lab-table-scroll')
+      scroll.append(table)
+      comparison.append(scroll)
+      detail.append(comparison)
+    }
+    if (batch.reviewerModelLabel)
+      detail.append(
+        el('p', 'lab-source-note', t('Модель проверяющего') + ': ' + batch.reviewerModelLabel)
+      )
     for (const permission of view.permissions.filter((p) => p.batchId === batch.id)) {
       const card = el('section', 'test-permission')
       card.dataset.permission = permission.id
@@ -714,12 +922,14 @@ export function openSkillTests(
       detail.append(card)
     }
     if (
+      !batch.workspacesClearedAt &&
       batch.purpose === 'creator' &&
       batch.status === 'done' &&
       batch.cases.every((c) => c.status === 'passed')
     ) {
       const install = button(t('Установить созданный skill'), 'button button-primary')
       install.id = 'creator-install'
+      install.disabled = Boolean(view.cleaning) || cleanupRequested
       install.onclick = () =>
         void p.perform(
           () => api.installCreatedSkill(batch.id),
@@ -756,6 +966,17 @@ export function openSkillTests(
         )
       detail.append(install)
     }
+    const completed = batch.cases.filter((c) => !['queued', 'running'].includes(c.status)).length
+    const progress = el('section', 'lab-run-progress')
+    progress.setAttribute('aria-label', t('Ход выполнения'))
+    const meter = el('progress')
+    meter.max = batch.cases.length
+    meter.value = completed
+    progress.append(
+      el('strong', '', t('Сценарии') + ': ' + completed + ' / ' + batch.cases.length),
+      meter
+    )
+    detail.append(progress)
     for (const c of batch.cases) {
       const section = el('details', 'test-case-result')
       section.dataset.key = c.id
@@ -763,7 +984,7 @@ export function openSkillTests(
       section.open = open.has(c.id) || batch.cases.length === 1
       const summary = el('summary')
       summary.append(
-        el('strong', '', c.name),
+        el('strong', '', c.name + (c.variant ? ' · ' + variantLabel(batch, c) : '')),
         el(
           'span',
           '',
@@ -772,6 +993,44 @@ export function openSkillTests(
         )
       )
       section.append(summary)
+      const scenario = batch.suiteSnapshot?.cases.find((s) => s.id === (c.scenarioId ?? c.id))
+      if (scenario) {
+        const spec = el('details', 'lab-scenario-snapshot')
+        spec.dataset.key = c.id + ':snapshot'
+        spec.append(
+          el('summary', '', t('Условия этого запуска')),
+          el('h4', '', t('Начальная задача')),
+          el('p', '', scenario.prompt)
+        )
+        if (scenario.dialogue) {
+          spec.append(
+            el('h4', '', t('Роль пользователя')),
+            el('p', '', scenario.dialogue.persona),
+            el('h4', '', t('Ожидаемое поведение и результат'))
+          )
+          const requirements = el('ul')
+          for (const text of scenario.dialogue.criteria) requirements.append(el('li', '', text))
+          spec.append(requirements)
+        }
+        if (scenario.files.length)
+          spec.append(
+            el('h4', '', t('Входные файлы')),
+            el('pre', '', scenario.files.map((f) => f.path + '\n' + f.text).join('\n\n'))
+          )
+        if (scenario.checks.length)
+          spec.append(
+            el('h4', '', t('Проверки')),
+            el('pre', '', JSON.stringify(scenario.checks, null, 2))
+          )
+        spec.append(
+          el(
+            'p',
+            'mcp-help',
+            t('Это снимок на момент запуска. Изменения набора применяются к следующему прогону.')
+          )
+        )
+        section.append(spec)
+      }
       if (c.error) section.append(el('p', 'chat-dialog-error', translateMessage(c.error)))
       for (const check of c.checks) {
         const row = el('div', 'test-check-result')
@@ -797,6 +1056,47 @@ export function openSkillTests(
         renderMarkdown(answer, c.answer)
         section.append(answer)
       }
+      if (batch.status !== 'running') {
+        const review = el('details', 'lab-manual-review')
+        review.dataset.key = c.id + ':manual-review'
+        review.append(
+          el(
+            'summary',
+            '',
+            t('Ручная проверка') +
+              (c.manualReview
+                ? ' · ' + t(c.manualReview.verdict === 'passed' ? 'Всё хорошо' : 'Есть проблема')
+                : '')
+          )
+        )
+        const comment = el('textarea')
+        comment.rows = 3
+        comment.maxLength = 8000
+        comment.placeholder = t('Комментарий к проверке')
+        comment.value = replyDrafts.get(c.id + ':review') ?? c.manualReview?.comment ?? ''
+        comment.oninput = () => replyDrafts.set(c.id + ':review', comment.value)
+        review.append(comment)
+        for (const [verdict, label] of [
+          ['passed', 'Всё хорошо'],
+          ['failed', 'Есть проблема']
+        ] as const) {
+          const b = button(t(label))
+          b.onclick = () =>
+            void api
+              .reviewSkillTestRun(batch.id, c.id, verdict, comment.value)
+              .then(value)
+              .then(() => {
+                replyDrafts.delete(c.id + ':review')
+                return refresh()
+              })
+              .catch((e) => p.status(String(e), true))
+          review.append(b)
+        }
+        review.append(
+          el('p', 'mcp-help', t('Ручной вердикт сохраняется отдельно от автоматической оценки.'))
+        )
+        section.append(review)
+      }
       const trace = el('details', 'test-trace')
       trace.dataset.key = c.id + ':trace'
       trace.open = open.has(trace.dataset.key)
@@ -805,9 +1105,13 @@ export function openSkillTests(
         el('pre', '', c.trace.map((e) => `[${e.type}] ${e.name ?? ''}\n${e.text}`).join('\n\n'))
       )
       section.append(trace)
+      if (c.workspaceDirectory) section.append(workspacePath(c.workspaceDirectory))
       const files = el('div', 'test-artifacts')
       for (const path of c.artifacts) {
         const b = button(path, 'test-artifact')
+        b.disabled =
+          Boolean(batch.workspacesClearedAt) || Boolean(view.cleaning) || cleanupRequested
+        if (batch.workspacesClearedAt) b.title = t('Рабочие файлы прогона очищены.')
         b.onclick = () =>
           void api
             .getSkillTestArtifact(batch.id, c.id, path)
@@ -830,6 +1134,8 @@ export function openSkillTests(
         files.append(b)
       }
       const reveal = button(t('Открыть рабочую папку'))
+      reveal.disabled =
+        Boolean(batch.workspacesClearedAt) || Boolean(view.cleaning) || cleanupRequested
       reveal.onclick = () =>
         void api
           .revealSkillTestRun(batch.id, c.id)
@@ -840,7 +1146,7 @@ export function openSkillTests(
       detail.append(section)
     }
     for (const d of Array.from(detail.querySelectorAll<HTMLDetailsElement>('details[data-key]')))
-      if (open.has(d.dataset.key!)) d.open = true
+      if (disclosure.has(d.dataset.key!)) d.open = disclosure.get(d.dataset.key!)!
     detail.scrollTop = scroll
     if (focusId) {
       const n = document.getElementById(focusId) as HTMLTextAreaElement | null
@@ -1065,7 +1371,7 @@ export function openSkillTests(
     } finally {
       refreshing = false
       if (again) {
-        again = false
+        ;((again = false), (cleanupRequested = false))
         void refresh()
       }
     }
@@ -1112,6 +1418,58 @@ export function openSkillTests(
   planner.onclick = () =>
     void leave().then((ok) => {
       if (ok) renderPlanner()
+    })
+  function confirmCleanup(id?: string): void {
+    if (cleanupRequested || view.cleaning) return
+    confirmAction(
+      t(
+        id
+          ? 'Очистить рабочие файлы этого прогона?'
+          : 'Очистить рабочие папки завершённых прогонов?'
+      ),
+      t(
+        'Будут удалены тестовые копии скиллов, скачанные репозитории и созданные файлы. Сначала сохраните нужные результаты Skill Creator. Отчёты, диалоги, сценарии и исходные проекты останутся. Активный прогон пропускается.'
+      ),
+      async () => {
+        cleanupRequested = true
+        controls()
+        p.status(t('Очищаем рабочие папки…'))
+        // Close confirmation immediately; IO continues without locking the dialog.
+        void api
+          .clearSkillTestWorkspaces(id)
+          .then(async (reply) => {
+            const result = value(reply)
+            await refresh()
+            if (disposed) return
+            p.status(
+              t('Очищено рабочих папок') +
+                ': ' +
+                result.removedWorkspaces +
+                ' · ' +
+                t('Активных прогонов пропущено') +
+                ': ' +
+                result.skippedActive +
+                (result.failures.length
+                  ? '\n' +
+                    result.failures.map((f) => f.id + ': ' + translateMessage(f.message)).join('\n')
+                  : ''),
+              Boolean(result.failures.length)
+            )
+          })
+          .catch((error) => {
+            if (!disposed) p.status(error instanceof Error ? error.message : String(error), true)
+          })
+          .finally(() => {
+            cleanupRequested = false
+            if (!disposed) controls()
+          })
+      },
+      t('Очистить')
+    )
+  }
+  clearWorkspaces.onclick = () =>
+    void leave().then((ok) => {
+      if (ok) confirmCleanup()
     })
   clearHistory.onclick = () =>
     void leave().then((ok) => {

@@ -82,7 +82,7 @@ export function assessResponse(
     }
   })
 }
-export function plannedCases(text: string, mode: 'manual' | 'ai'): SkillTestCase[] {
+export function plannedCases(text: string, mode: 'manual' | 'ai' | 'hybrid'): SkillTestCase[] {
   const data = parseRoleJSON(text)
   if (!Array.isArray(data.cases) || !data.cases.length || data.cases.length > 6)
     throw Error('Planner must return 1–6 scenarios')
