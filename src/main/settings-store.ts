@@ -93,15 +93,57 @@ export class SettingsStore {
     return { scope, path, revision: selected.document.revision, fields }
   }
 
+  nativeModels(cwd: string | null): import('../shared/studio').ModelProfile[] {
+    const result=new Map<string,import('../shared/studio').ModelProfile>()
+    const mapping:Record<string,unknown>={}
+    for(const layer of this.layers(cwd)){
+      const p=get(layer.document.data,'providerProtocol'); if(object(p))Object.assign(mapping,p)
+    }
+    for(const layer of this.layers(cwd)){
+      const providers=get(layer.document.data,'modelProviders')
+      if(!object(providers))continue
+      for(const [provider,entries] of Object.entries(providers)){
+        const protocol=mapping[provider]??provider
+        if(!['openai','anthropic','gemini'].includes(String(protocol))||!Array.isArray(entries))continue
+        for(const key of result.keys())if(key.startsWith('cli:'+provider+':'))result.delete(key)
+        for(const entry of entries){
+          if(!object(entry)||typeof entry.id!=='string'||!entry.id.trim())continue
+          const id='cli:'+provider+':'+entry.id
+          result.set(id,{id,label:typeof entry.name==='string'?entry.name:entry.id,model:entry.id,
+            provider:protocol as 'openai'|'anthropic'|'gemini',baseUrl:typeof entry.baseUrl==='string'?entry.baseUrl:'',
+            keySource:'inherit',envKey:typeof entry.envKey==='string'?entry.envKey:'',hasKey:Boolean(entry.apiKey),
+            source:layer.scope??'system',sourcePath:layer.document.path,sourceRevision:layer.document.revision})
+        }
+      }
+    }
+    return [...result.values()]
+  }
+  saveNativeModel(request: import('../shared/studio').ModelSaveRequest, cwd: string | null): void {
+    const profile=this.nativeModels(cwd).find(p=>p.id===request.id)
+    if(!profile||profile.source==='system'||!profile.source)throw Error('This CLI model is read-only')
+    const doc=this.read(this.path(profile.source,cwd))
+    if(request.sourceRevision!==doc.revision)throw Error('CLI settings changed; reload models before saving')
+    if(request.model!==profile.model||request.provider!==profile.provider)throw Error('Create a separate profile to change model ID or protocol')
+    if(typeof request.label!=='string'||!request.label.trim()||request.label.length>100||typeof request.baseUrl!=='string'||request.baseUrl.length>2000)throw Error('Invalid model settings')
+    if(request.baseUrl){const url=new URL(request.baseUrl);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid model endpoint')}
+    const provider=profile.id.slice(4,profile.id.length-profile.model.length-1)
+    const providers=get(doc.data,'modelProviders') as Record<string,unknown>
+    const entries=providers[provider] as Record<string,unknown>[]
+    // Patch individual entries to retain comments, credentials and provider-specific options.
+    const index=entries.findIndex(e=>e.id===profile.model)
+    this.patch(doc,{},[[['modelProviders',provider,index,'name'],request.label.trim()],[['modelProviders',provider,index,'baseUrl'],request.baseUrl||undefined]])
+  }
   testRuntimeConfig(cwd:string|null):{settings:Record<string,unknown>;oauthFile?:string}{
     const data:Record<string,unknown>={},auth:Record<string,unknown>={},model:Record<string,unknown>={},providers:Record<string,unknown>={},deny:string[]=[]
+    const merge=(target:Record<string,unknown>,source:Record<string,unknown>):void=>{for(const [key,value] of Object.entries(source)){if(['__proto__','constructor','prototype'].includes(key))continue;if(object(value)){const child=object(target[key])?target[key] as Record<string,unknown>:{};merge(child,value);target[key]=child}else target[key]=structuredClone(value)}}
     for(const layer of this.layers(cwd)){
+      merge(data,layer.document.data)
       const a=get(layer.document.data,'security.auth'),m=get(layer.document.data,'model'),p=get(layer.document.data,'modelProviders')
       if(object(a))Object.assign(auth,a);if(object(m))Object.assign(model,m);if(object(p))Object.assign(providers,p)
       deny.push(...this.strings(layer.document.data,'permissions.deny'))
     }
-    if(Object.keys(auth).length)data.security={auth};if(Object.keys(model).length)data.model=model;if(Object.keys(providers).length)data.modelProviders=providers
-    data.tools={disabled:this.disabledCoreTools(cwd)};data.permissions={deny:[...new Set(deny)]}
+    if(Object.keys(auth).length)data.security={...(object(data.security)?data.security:{}),auth};if(Object.keys(model).length)data.model=model;if(Object.keys(providers).length)data.modelProviders=providers
+    data.tools={...(object(data.tools)?data.tools:{}),disabled:this.disabledCoreTools(cwd)};data.permissions={...(object(data.permissions)?data.permissions:{}),deny:[...new Set(deny)]}
     return {settings:data,...auth.selectedType==='qwen-oauth'?{oauthFile:join(dirname(this.userPath),'oauth_creds.json')}: {}}
   }
   connectionConfigured(cwd:string|null,env:NodeJS.ProcessEnv=process.env,modelOverride?:string):boolean {
@@ -229,14 +271,14 @@ export class SettingsStore {
     return this.loadCoreTools(request.scope, cwd)
   }
 
-  protected patch(doc: Document, changes: Record<string, unknown>): void {
+  protected patch(doc: Document, changes: Record<string, unknown>, paths: [(string|number)[],unknown][] = []): void {
     const bom = doc.text.startsWith('\uFEFF') ? '\uFEFF' : ''
     let text = doc.text.replace(/^\uFEFF/, '') || '{}\n'
-    for (const [key, value] of Object.entries(changes)) {
-      const parts = key.split('.')
+    for (const [parts, value] of [...Object.entries(changes).map(([key,value])=>[key.split('.'),value] as [(string|number)[],unknown]),...paths]) {
       for (let i = 1; i < parts.length; i++) {
-        const parent = get(doc.data, parts.slice(0, i).join('.'))
-        if (parent !== undefined && !object(parent)) throw new Error(`Неверная структура раздела ${parts.slice(0, i).join('.')}`)
+        let parent:unknown=doc.data
+        for(const part of parts.slice(0,i))parent=parent!==null && typeof parent==='object'?(parent as Record<string,unknown>)[part]:undefined
+        if (parent !== undefined && !object(parent) && !Array.isArray(parent)) throw new Error(`Неверная структура раздела ${parts.slice(0, i).join('.')}`)
       }
       text = applyEdits(text, modify(text, parts, value, {
         formattingOptions: { insertSpaces: true, tabSize: 2, eol: text.includes('\r\n') ? '\r\n' : '\n' }

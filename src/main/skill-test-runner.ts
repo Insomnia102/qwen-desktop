@@ -10,7 +10,7 @@ import {
   copyFileSync,
   rmSync
 } from 'node:fs'
-import { join, dirname, resolve, relative, sep } from 'node:path'
+import { join, dirname, resolve, relative, sep, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { query, CanUseTool, SDKMessage } from '@qwen-code/sdk'
 import type { McpConfig } from '../shared/mcp'
@@ -187,7 +187,14 @@ export class SkillTestRunner {
         abort: AbortController
         allowAll: boolean
         pending: Map<string, { permission: TestPermission; finish: (allow: boolean) => void }>
-        inputs: Map<string, { input: TestDialogueInput; finish: (text: string | null) => void }>
+        inputs: Map<
+          string,
+          {
+            input: TestDialogueInput
+            finish: (text: string | null) => void
+            suggest?: () => Promise<string>
+          }
+        >
       }
     | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -220,6 +227,24 @@ export class SkillTestRunner {
     if (text !== null && (typeof text !== 'string' || !text.trim() || text.length > 8000))
       throw Error('Reply must contain 1–8000 characters')
     pending.finish(text)
+  }
+  async suggest(owner: number, id: string): Promise<string> {
+    const active = this.active,
+      pending = active?.inputs.get(id)
+    if (!active || active.owner !== owner || !pending?.suggest || pending.input.suggesting)
+      throw Error('AI suggestion is not available')
+    pending.input.suggesting = true
+    this.publish(true)
+    try {
+      const text = await pending.suggest()
+      if (this.active !== active || !active.inputs.has(id) || active.abort.signal.aborted)
+        throw Error('Dialogue input is no longer active')
+      pending.input.suggestion = text
+      return text
+    } finally {
+      pending.input.suggesting = false
+      if (this.active === active) this.publish(true)
+    }
   }
   cancel(owner?: number): void {
     if (!this.active || (owner !== undefined && this.active.owner !== owner)) return
@@ -261,12 +286,26 @@ export class SkillTestRunner {
     skill: SkillDocument,
     environment: TestEnvironment,
     purpose: 'test' | 'creator' = 'test',
-    creatorName?: string
+    creatorName?: string,
+    reviewerEnvironment: TestEnvironment = environment,
+    referenceSkill?: SkillDocument
   ): SkillTestBatch {
     if (this.active) throw Error('A skill test run is already active')
     if (!skill.entry.enabled) throw Error('Enable this skill before testing it')
+    if (suite.workspaceRoot) {
+      const target = join(realpathSync.native(suite.workspaceRoot), 'qwen-desktop-tests')
+      for (const source of [skill, referenceSkill]) {
+        if (!source) continue
+        const rel = relative(realpathSync.native(dirname(source.entry.path)), target)
+        if (!rel || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)))
+          throw Error('Choose a workspace folder outside the source skill package')
+      }
+    }
+    const id = randomUUID()
+    const location = this.store.workspaces.create(id, suite.workspaceRoot ?? null)
     const batch: SkillTestBatch = {
-      id: randomUUID(),
+      id,
+      ...location,
       suiteId: purpose === 'test' ? suite.id : null,
       name: suite.name,
       purpose,
@@ -276,18 +315,52 @@ export class SkillTestRunner {
       status: 'running',
       createdAt: new Date().toISOString(),
       modelLabel: environment.modelLabel,
+      reviewerModelLabel: reviewerEnvironment.modelLabel,
+      ...(referenceSkill
+        ? {
+            referenceSkillName: referenceSkill.entry.name,
+            referenceSkillRevision:
+              referenceSkill.entry.revision + ':' + referenceSkill.treeRevision
+          }
+        : {}),
       scope: suite.scope,
       sourceCwd: suite.sourceCwd,
       ...(creatorName ? { creatorName } : {}),
-      cases: suite.cases.map((c) => ({
-        id: c.id,
-        name: c.name,
-        status: 'queued',
-        answer: '',
-        checks: [],
-        trace: [],
-        artifacts: []
-      }))
+      cases: suite.cases
+        .flatMap<
+          import('../shared/skill-tests').SkillTestCase & {
+            scenarioId?: string
+            variant?: 'candidate' | 'reference'
+          }
+        >((c) =>
+          suite.comparison
+            ? [
+                {
+                  ...c,
+                  id: 'candidate-' + randomUUID(),
+                  scenarioId: c.id,
+                  variant: 'candidate' as const
+                },
+                {
+                  ...c,
+                  id: 'reference-' + randomUUID(),
+                  scenarioId: c.id,
+                  variant: 'reference' as const
+                }
+              ]
+            : [c]
+        )
+        .map((c) => ({
+          ...(c.variant ? { scenarioId: c.scenarioId, variant: c.variant } : {}),
+          id: c.id,
+          name: c.name,
+          status: 'queued',
+          workspaceDirectory: join(location.workspaceDirectory, c.id, 'workspace'),
+          answer: '',
+          checks: [],
+          trace: [],
+          artifacts: []
+        }))
     }
     this.store.saveRun(batch)
     this.active = {
@@ -301,8 +374,8 @@ export class SkillTestRunner {
     this.changed(batch.id, true)
     // Leave the IPC response available before preparation begins.
     setTimeout(() => {
-      void this.execute(suite, skill, environment).catch((error) =>
-        console.error('Skill test runner cleanup failed', error)
+      void this.execute(suite, skill, environment, reviewerEnvironment, referenceSkill).catch(
+        (error) => console.error('Skill test runner cleanup failed', error)
       )
     }, 0)
     return structuredClone(batch)
@@ -310,7 +383,9 @@ export class SkillTestRunner {
   private async execute(
     suite: SkillTestSuite,
     skill: SkillDocument,
-    env: TestEnvironment
+    env: TestEnvironment,
+    reviewerEnv: TestEnvironment,
+    referenceSkill?: SkillDocument
   ): Promise<void> {
     const active = this.active!
     const secrets = Object.entries(env.env)
@@ -327,11 +402,14 @@ export class SkillTestRunner {
     }
     collect(env.settings)
     collect(env.mcpServers)
+    collect(reviewerEnv.settings)
+    for (const [k, v] of Object.entries(reviewerEnv.env))
+      if (/KEY|TOKEN|SECRET|PASSWORD/i.test(k) && v.length > 5) secrets.push(v)
     const clean = (v: string): string => {
       for (const secret of secrets) v = v.split(secret).join('[redacted]')
       return v
     }
-    const snapshot = join(this.store.directory, 'workspaces', active.batch.id, '.skill-snapshot')
+    const snapshot = join(this.store.workspaces.path(active.batch), '.skill-snapshot')
     try {
       if (active.abort.signal.aborted) {
         active.batch.status = 'cancelled'
@@ -341,16 +419,32 @@ export class SkillTestRunner {
       SkillPackage.copy(dirname(skill.entry.path), snapshot)
       if (readFileSync(join(snapshot, 'SKILL.md'), 'utf8') !== skill.raw)
         throw Error('Skill changed before its snapshot was prepared; run again')
-      for (let index = 0; index < suite.cases.length; index++) {
-        const scenario = suite.cases[index],
-          result = active.batch.cases[index]
+      const candidateSkill = skill,
+        referenceSnapshot = snapshot + '-reference'
+      if (referenceSkill) {
+        SkillPackage.copy(dirname(referenceSkill.entry.path), referenceSnapshot)
+        if (readFileSync(join(referenceSnapshot, 'SKILL.md'), 'utf8') !== referenceSkill.raw)
+          throw Error('Reference skill changed before snapshot')
+      }
+      for (const result of active.batch.cases) {
+        const original = suite.cases.find((c) => c.id === (result.scenarioId ?? result.id))!
+        const scenario = { ...original, id: result.id }
+        const baseline =
+          result.variant === 'reference' && suite.comparison?.kind === 'without-skill'
+        const skill =
+          result.variant === 'reference' && referenceSkill ? referenceSkill : candidateSkill
+        const selectedSnapshot =
+          result.variant === 'reference' && referenceSkill ? referenceSnapshot : snapshot
         if (active.abort.signal.aborted) {
           result.status = 'cancelled'
           continue
         }
         const base = this.store.runDirectory(active.batch.id, scenario.id),
           workspace = join(base, 'workspace'),
-          home = join(base, 'home'),
+          privateBase = active.batch.workspaceRoot
+            ? join(this.store.directory, 'private-workspaces', active.batch.id, scenario.id)
+            : base,
+          home = join(privateBase, 'home'),
           abort = new AbortController()
         let session: ReturnType<typeof query> | undefined,
           input: SkillTestInput | undefined,
@@ -386,7 +480,12 @@ export class SkillTestRunner {
         try {
           mkdirSync(workspace, { recursive: true })
           mkdirSync(home, { recursive: true, mode: 0o700 })
-          SkillPackage.copy(snapshot, join(workspace, '.qwen/skills/under-test'))
+          if (!baseline)
+            SkillPackage.copy(selectedSnapshot, join(workspace, '.qwen/skills/under-test'))
+          if (suite.comparison?.kind === 'without-skill') {
+            SkillPackage.copy(snapshot, join(workspace, 'skill-resources'))
+            rmSync(join(workspace, 'skill-resources', 'SKILL.md'), { force: true })
+          }
           writeFileSync(
             join(home, 'settings.json'),
             JSON.stringify({
@@ -412,7 +511,7 @@ export class SkillTestRunner {
             result.dialogue = []
             result.evidence = []
           }
-          let used = suite.invocation === 'explicit',
+          let used = !baseline && suite.invocation === 'explicit',
             gotResult = false,
             successful = false
           const sessionId = randomUUID()
@@ -439,7 +538,7 @@ export class SkillTestRunner {
           const message = (
             role: 'user' | 'assistant',
             text: string,
-            source: 'human' | 'actor' | 'agent' | 'initial'
+            source: 'human' | 'actor' | 'agent' | 'initial' | 'assisted'
           ): void => {
             if (!result.dialogue) return
             if (text.length > 8000) result.evidenceTruncated = true
@@ -453,7 +552,10 @@ export class SkillTestRunner {
             evidence('message', role + ': ' + text)
             this.publish(true)
           }
+          let assisted = false
+          let suggestionAbort: AbortController | undefined
           const human = async (reason: string): Promise<string | null> => {
+            assisted = false
             pauseBudget()
             result.phase = 'waiting-user'
             const id = randomUUID(),
@@ -461,7 +563,8 @@ export class SkillTestRunner {
                 id,
                 batchId: active.batch.id,
                 caseId: scenario.id,
-                reason: clean(reason)
+                reason: clean(reason),
+                canSuggest: scenario.dialogue?.mode === 'hybrid'
               }
             try {
               return await new Promise<string | null>((resolve, reject) => {
@@ -469,6 +572,8 @@ export class SkillTestRunner {
                   expired = false
                 const finish = (text: string | null): void => {
                   if (!active.inputs.has(id)) return
+                  suggestionAbort?.abort()
+                  assisted = Boolean(input.suggestion)
                   active.inputs.delete(id)
                   clearTimeout(timer)
                   abort.signal.removeEventListener('abort', cancel)
@@ -484,7 +589,39 @@ export class SkillTestRunner {
                     Error(expired ? 'Timed out waiting for a manual reply' : 'Dialogue cancelled')
                   )
                 }
-                active.inputs.set(id, { input, finish })
+                active.inputs.set(id, {
+                  input,
+                  finish,
+                  ...(input.canSuggest
+                    ? {
+                        suggest: async () => {
+                          const controller = new AbortController()
+                          suggestionAbort = controller
+                          const stop = (): void => controller.abort()
+                          abort.signal.addEventListener('abort', stop, { once: true })
+                          let decision: import('../shared/skill-tests').TestActorDecision
+                          try {
+                            decision = await roles.next(
+                              scenario,
+                              result,
+                              env,
+                              privateBase,
+                              controller.signal
+                            )
+                          } finally {
+                            abort.signal.removeEventListener('abort', stop)
+                            if (suggestionAbort === controller) suggestionAbort = undefined
+                          }
+                          if (decision.action !== 'reply')
+                            throw Error(
+                              decision.text ||
+                                'AI has no suggested reply; answer or finish manually'
+                            )
+                          return clean(decision.text)
+                        }
+                      }
+                    : {})
+                })
                 timer = setTimeout(
                   () => {
                     expired = true
@@ -592,11 +729,13 @@ export class SkillTestRunner {
             if (event.type === 'warning' || event.type === 'error') trace(event.type, event.text)
           })
           let prompt =
-            suite.invocation === 'explicit'
+            !baseline && suite.invocation === 'explicit'
               ? skill.entry.userInvocable
                 ? `/${skill.entry.name} ${scenario.prompt}`
                 : `Read .qwen/skills/under-test/SKILL.md and follow its instructions for this task:\n${scenario.prompt}`
               : scenario.prompt
+          if (suite.comparison?.kind === 'without-skill')
+            prompt += '\nSupporting task resources are available in ./skill-resources/.'
           if (scenario.dialogue) input = new SkillTestInput(sessionId)
           message('user', scenario.prompt, 'initial')
           while (true) {
@@ -631,7 +770,13 @@ export class SkillTestRunner {
                   permissionMode: suite.permissionMode,
                   canUseTool,
                   systemPrompt: env.systemPrompt,
-                  excludeTools: [...new Set(['ask_user_question', ...env.disabledTools])],
+                  excludeTools: [
+                    ...new Set([
+                      'ask_user_question',
+                      ...(baseline ? ['skill'] : []),
+                      ...env.disabledTools
+                    ])
+                  ],
                   mcpServers: env.mcpServers,
                   allowedMcpServerNames: Object.keys(env.mcpServers),
                   extensions: [],
@@ -717,13 +862,13 @@ export class SkillTestRunner {
             }
             exchanges++
             let reply: string | null,
-              source: 'human' | 'actor' = 'human'
-            if (scenario.dialogue.mode === 'manual') reply = await human('')
+              source: 'human' | 'actor' | 'assisted' = 'human'
+            if (scenario.dialogue.mode !== 'ai') reply = await human('')
             else {
               result.phase = 'actor'
               this.publish(true)
               try {
-                const decision = await roles.next(scenario, result, env, base, abort.signal)
+                const decision = await roles.next(scenario, result, env, privateBase, abort.signal)
                 if (decision.action === 'finish') {
                   result.stopReason = clean(decision.text) || 'Test user finished the dialogue'
                   break
@@ -763,6 +908,7 @@ export class SkillTestRunner {
               incomplete = true
               break
             }
+            if (assisted && source === 'human') source = 'assisted'
             message('user', reply, source)
             prompt = reply
           }
@@ -776,7 +922,7 @@ export class SkillTestRunner {
             this.publish(true)
             try {
               result.assessments = (
-                await roles.review(scenario, result, env, base, abort.signal)
+                await roles.review(scenario, result, reviewerEnv, privateBase, abort.signal)
               ).map((a) => ({ ...a, reason: clean(a.reason) }))
             } catch (error) {
               if (abort.signal.aborted) throw error
@@ -813,6 +959,7 @@ export class SkillTestRunner {
           await closeSession(session)
           active.abort.signal.removeEventListener('abort', cancel)
           rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+          if (privateBase !== base) rmSync(privateBase, { recursive: true, force: true })
           try {
             result.artifacts = existsSync(workspace) ? artifacts(workspace) : []
           } catch {
@@ -862,7 +1009,7 @@ export class SkillTestRunner {
     const root = join(this.store.runDirectory(batchId, caseId), 'workspace')
     if (
       !existsSync(root) ||
-      relative(resolve(this.store.directory), realpathSync(root)).startsWith('..')
+      relative(realpathSync(this.store.workspaces.path(batch)), realpathSync(root)).startsWith('..')
     )
       throw Error('Test workspace unavailable')
     return root

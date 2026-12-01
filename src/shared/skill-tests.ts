@@ -36,6 +36,10 @@ export interface SkillTestSuite {
   skillName: string
   sourceCwd: string | null
   modelProfileId: string | null
+  workspaceRoot?: string | null
+  reviewerModelProfileId?: string | null
+  comparison?:
+    { kind: 'without-skill' } | { kind: 'versions'; scope: 'user' | 'project'; skillId: string }
   invocation: 'explicit' | 'auto'
   permissionMode: 'default' | 'auto-edit' | 'yolo'
   useMcp: boolean
@@ -74,8 +78,12 @@ export interface SkillTestCaseResult {
   trace: TestTrace[]
   artifacts: string[]
   error?: string
-  nativeSessionId?:string
-  budget?:{modelTurns:number;toolCalls:number;maxModelTurns:number;maxToolCalls:number}
+  scenarioId?: string
+  variant?: 'candidate' | 'reference'
+  manualReview?: { verdict: 'passed' | 'failed'; comment: string; at: string }
+  workspaceDirectory?: string
+  nativeSessionId?: string
+  budget?: { modelTurns: number; toolCalls: number; maxModelTurns: number; maxToolCalls: number }
   tokens?: number
   dialogue?: DialogueMessage[]
   evidence?: TestEvidence[]
@@ -96,10 +104,22 @@ export interface SkillTestBatch {
   createdAt: string
   finishedAt?: string
   modelLabel: string
+  workspaceRoot?: string | null
+  workspaceDirectory?: string
+  workspacesClearedAt?: string
+  reviewerModelLabel?: string
+  referenceSkillRevision?: string
+  referenceSkillName?: string
   cases: SkillTestCaseResult[]
   sourceCwd: string | null
   scope: 'user' | 'project'
   creatorName?: string
+}
+export interface WorkspaceCleanupResult {
+  removedWorkspaces: number
+  updatedReports: number
+  skippedActive: number
+  failures: { id: string; message: string }[]
 }
 export interface TestPermission {
   id: string
@@ -114,6 +134,8 @@ export interface SkillTestsView {
   activeBatchId: string | null
   permissions: TestPermission[]
   inputs?: TestDialogueInput[]
+  defaultWorkspaceRoot?: string
+  cleaning?: boolean
   planning?: boolean
 }
 export interface SkillTestEvent {
@@ -134,7 +156,7 @@ export interface TestArtifact {
 }
 
 export interface TestDialogue {
-  mode: 'manual' | 'ai'
+  mode: 'manual' | 'ai' | 'hybrid'
   persona: string
   criteria: string[]
   maxMessages: number
@@ -145,7 +167,7 @@ export interface DialogueMessage {
   role: 'user' | 'assistant'
   text: string
   at: string
-  source: 'human' | 'actor' | 'agent' | 'initial'
+  source: 'human' | 'actor' | 'agent' | 'initial' | 'assisted'
 }
 export interface TestEvidence {
   id: string
@@ -163,13 +185,16 @@ export interface TestDialogueInput {
   batchId: string
   caseId: string
   reason: string
+  canSuggest?: boolean
+  suggesting?: boolean
+  suggestion?: string
 }
 export interface PlanSkillTestsRequest {
   scope: 'user' | 'project'
   skillId: string
   modelProfileId: string | null
   goal: string
-  mode: 'manual' | 'ai'
+  mode: 'manual' | 'ai' | 'hybrid'
   language: string
 }
 export interface TestActorDecision {

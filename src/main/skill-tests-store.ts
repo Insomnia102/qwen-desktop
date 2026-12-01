@@ -11,6 +11,7 @@ import {
   realpathSync,
   lstatSync
 } from 'node:fs'
+import { WorkspacePaths, workspaceRootValue } from './skill-workspaces'
 import { join, isAbsolute } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import type {
@@ -102,14 +103,14 @@ export function dialogueDefinition(value: unknown): TestDialogue | undefined {
   if (value === undefined || value === null) return undefined
   if (
     !record(value) ||
-    !['manual', 'ai'].includes(String(value.mode)) ||
+    !['manual', 'ai', 'hybrid'].includes(String(value.mode)) ||
     !Array.isArray(value.criteria) ||
     value.criteria.length < 1 ||
     value.criteria.length > 20
   )
     throw Error('Dialogue needs 1–20 requirements and a manual or AI mode')
   return {
-    mode: value.mode as 'manual' | 'ai',
+    mode: value.mode as TestDialogue['mode'],
     persona: text(value.persona ?? '', 12000, true),
     criteria: value.criteria.map((v) => text(v, 1000)),
     maxMessages: integer(value.maxMessages ?? 32, 1, 40),
@@ -161,6 +162,18 @@ export function casesDefinition(value: unknown): SkillTestCase[] {
     }
   })
 }
+function comparisonDefinition(value: unknown): SkillTestSuite['comparison'] {
+  if (value == null) return undefined
+  if (!record(value)) throw Error('Invalid comparison')
+  if (value.kind === 'without-skill') return { kind: 'without-skill' }
+  if (value.kind === 'versions' && ['user', 'project'].includes(String(value.scope)))
+    return {
+      kind: 'versions',
+      scope: value.scope as 'user' | 'project',
+      skillId: text(value.skillId, 100)
+    }
+  throw Error('Choose a reference skill version')
+}
 export function suiteDefinition(value: unknown): SkillTestSuiteInput {
   if (
     !record(value) ||
@@ -178,6 +191,10 @@ export function suiteDefinition(value: unknown): SkillTestSuiteInput {
     scope: value.scope as 'user' | 'project',
     skillId: text(value.skillId, 100),
     modelProfileId: value.modelProfileId === null ? null : text(value.modelProfileId, 100),
+    workspaceRoot: workspaceRootValue(value.workspaceRoot),
+    reviewerModelProfileId:
+      value.reviewerModelProfileId == null ? null : text(value.reviewerModelProfileId, 100),
+    comparison: comparisonDefinition(value.comparison),
     invocation: value.invocation as 'explicit' | 'auto',
     permissionMode: value.permissionMode as 'default' | 'auto-edit' | 'yolo',
     useMcp: value.useMcp === true,
@@ -189,11 +206,13 @@ export function suiteDefinition(value: unknown): SkillTestSuiteInput {
 }
 const hash = (v: unknown): string => createHash('sha256').update(JSON.stringify(v)).digest('hex')
 export class SkillTestsStore {
+  readonly workspaces: WorkspacePaths
   constructor(readonly directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     // macOS temp paths can use /var -> /private/var aliases. Keep every
     // derived Lab workspace canonical before SkillPackage validates it.
     this.directory = realpathSync.native(directory)
+    this.workspaces = new WorkspacePaths(this.directory)
   }
   private write(file: string, value: unknown): void {
     const temp = file + '.' + randomUUID() + '.tmp'
@@ -283,8 +302,14 @@ export class SkillTestsStore {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
   run(id: string): SkillTestBatch {
-    const batch = this.runs().find((r) => r.id === id)
-    if (!batch) throw Error('Test report not found')
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw Error('Invalid test run ID')
+    const path = join(this.directory, id + '.json')
+    if (!existsSync(path)) throw Error('Test report not found')
+    if (lstatSync(path).isSymbolicLink() || lstatSync(path).size > 64_000_000)
+      throw Error('Invalid test report')
+    const batch = JSON.parse(readFileSync(path, 'utf8')) as SkillTestBatch
+    if (!batch || batch.id !== id || !Array.isArray(batch.cases))
+      throw Error('Test report is damaged')
     return batch
   }
   recover(): void {
@@ -303,6 +328,8 @@ export class SkillTestsStore {
   runDirectory(id: string, caseId: string): string {
     if (!/^[a-f0-9-]{36}$/.test(id) || !/^[a-zA-Z0-9_-]{1,80}$/.test(caseId))
       throw Error('Invalid run path')
-    return join(this.directory, 'workspaces', id, caseId)
+    const batch = this.run(id)
+    this.workspaces.assertOwned(batch)
+    return join(this.workspaces.path(batch), caseId)
   }
 }

@@ -2,7 +2,7 @@ import { importLabFixture } from './lab-ui-fixtures.mjs'
 import { build } from 'esbuild'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, readFile, writeFile, realpath } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -149,6 +149,9 @@ try {
     this.open = false
   }
   const routes = {
+    chooseSkillTestWorkspace: 'choose-skill-test-workspace',
+    copySkillTestWorkspacePath: 'copy-skill-test-workspace-path',
+    clearSkillTestWorkspaces: 'clear-skill-test-workspaces',
     getSkills: 'get-skills',
     getStudio: 'get-studio',
     getSkillTests: 'get-skill-tests',
@@ -205,6 +208,20 @@ try {
   dom.window.openLab()
   await wait(() => el('[data-suite]'))
   await click('[data-suite]')
+  await mkdir(join(base, 'custom-workspaces'))
+  const customRoot = await realpath(join(base, 'custom-workspaces'))
+  const defaultPath = el('#test-workspace-setting input').value
+  assert.ok(defaultPath.endsWith('workspaces'))
+  await click('#test-workspace-setting .lab-workspace-path button')
+  await wait(() => h.copiedText === defaultPath)
+  h.folder = customRoot
+  await click('#test-workspace-choose')
+  await wait(() => el('#test-workspace-setting input').value === customRoot)
+  await click('#test-workspace-reset')
+  assert.equal(el('#test-workspace-setting input').value, defaultPath)
+  await click('#test-workspace-choose')
+  await wait(() => el('#test-workspace-setting input').value === customRoot)
+  h.folder = folder
   fill('#test-suite-name', 'Renamed suite')
   await click('#test-fixture-add')
   fill('.test-fixture input', 'input.txt')
@@ -213,6 +230,11 @@ try {
   await wait(() => el('.test-case-result[data-status="passed"]'))
   assert.equal((await h.invoke('get-skill-tests')).value.suites[0].name, 'Renamed suite')
   assert.equal(launches[0].options.model, 'fixture')
+  assert.ok(launches[0].options.cwd.startsWith(join(customRoot, 'qwen-desktop-tests')))
+  const actualPath = el('.test-case-result .lab-workspace-path input').value
+  assert.equal(actualPath, launches[0].options.cwd)
+  await click('.test-case-result .lab-workspace-path button')
+  await wait(() => h.copiedText === actualPath)
   assert.ok(el('.test-check-result[data-passed="true"]'))
   assert.ok(el('.test-answer h1'))
   assert.equal((await h.view()).chat.turns.length, 0)
@@ -246,7 +268,15 @@ try {
     assert.equal(el('.test-artifact-dialog pre').textContent, expected)
     await click('.test-artifact-dialog button')
   }
-  // Finished report survives panel closure; fail is distinct from an SDK error.
+  // Workspace cleanup keeps the finished report and its export.
+  await click('#test-run-workspaces-clear')
+  await click('.chat-dialog .button-danger')
+  await wait(() => el('.lab-workspace-notice'))
+  assert.ok((await h.invoke('get-skill-test-run', latest.id)).value.workspacesClearedAt)
+  assert.ok((await h.invoke('get-skill-tests')).value.runs.some((r) => r.id === latest.id))
+  assert.ok(all('.test-artifact').every((b) => b.disabled))
+  assert.equal(el('#test-run-workspaces-clear').disabled, true)
+  assert.ok(el('#test-report-export'))
   await click('[data-suite]')
   behaviour = 'fail'
   await click('#test-run-one')
@@ -314,6 +344,13 @@ try {
   await wait(() => !el('.chat-dialog'))
   assert.ok(!(await h.invoke('get-skill-tests')).value.runs.some((r) => r.id === latest.id))
   assert.ok((await h.invoke('get-skill-tests')).value.suites.length >= 2)
+  await click('#test-workspaces-clear')
+  await click('.chat-dialog .button-danger')
+  await wait(() => !el('#test-workspaces-clear').disabled)
+  assert.ok((await h.invoke('get-skill-tests')).value.runs.every((r) => r.workspacesClearedAt))
+  assert.ok(
+    (await h.invoke('get-skills', 'project')).value.entries.some((s) => s.name === 'ui-generated')
+  )
   await click('#test-history-clear')
   await click('.chat-dialog .button-danger')
   await wait(() => !el('.chat-dialog'))

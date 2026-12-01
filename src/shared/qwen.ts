@@ -64,12 +64,17 @@ export type QwenEvent = { requestId: string } & (
 export interface QwenAPI {
   planSkillTests(request:import('./skill-tests').PlanSkillTestsRequest):Promise<Reply<import('./skill-tests').SkillTestSuiteInput>>
   replySkillTest(id:string,text:string|null):Promise<Reply>
+  suggestSkillTestReply(id:string):Promise<Reply<string>>
+  reviewSkillTestRun(batchId:string,caseId:string,verdict:'passed'|'failed',comment:string):Promise<Reply>
   getSkillTests():Promise<Reply<import('./skill-tests').SkillTestsView>>
   saveSkillTestSuite(input:import('./skill-tests').SkillTestSuiteInput):Promise<Reply<import('./skill-tests').SkillTestSuite>>
   deleteSkillTestSuite(id:string,revision:string):Promise<Reply>
   runSkillTestSuite(id:string,caseIds?:string[]):Promise<Reply<import('./skill-tests').SkillTestBatch>>
   deleteSkillTestRun(id:string):Promise<Reply>
   clearSkillTestHistory():Promise<Reply>
+  chooseSkillTestWorkspace():Promise<Reply<string|null>>
+  copySkillTestWorkspacePath(path:string):Promise<Reply>
+  clearSkillTestWorkspaces(batchId?:string):Promise<Reply<import('./skill-tests').WorkspaceCleanupResult>>
   getSkillTestRun(id:string):Promise<Reply<import('./skill-tests').SkillTestBatch>>
   cancelSkillTests():Promise<Reply>
   approveSkillTest(id:string,decision:'allow-once'|'allow-run'|'deny'):Promise<Reply>

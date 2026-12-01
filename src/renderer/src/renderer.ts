@@ -585,7 +585,7 @@ function init(): void {
   })
   function renderModels():void {
     modelSelect.replaceChildren();const inherited=document.createElement('option');inherited.value='__default';inherited.textContent=t('Из настроек Qwen');modelSelect.append(inherited)
-    for(const profile of studioView?.profiles??[]){const option=document.createElement('option');option.value=profile.id;option.textContent=profile.label;modelSelect.append(option)}
+    for(const profile of studioView?.profiles??[]){const option=document.createElement('option');option.value=profile.id;option.textContent=(profile.source?'CLI · ':'')+profile.label;modelSelect.append(option)}
     modelSelect.value=selectedModelId??'__default';if(!modelSelect.value)modelSelect.value='__default'
   }
   async function refreshStudio():Promise<void>{
@@ -593,6 +593,7 @@ function init(): void {
     const ownChatId=activeChatId
     try{const reply=await api.getStudio('user');if(!reply.ok||ownChatId!==activeChatId)return;studioView=reply.value;selectedModelId=reply.value.selectedModelId;renderModels();await slashMenu?.refresh()}catch(error){fail(error)}
   }
+  window.addEventListener('focus',()=>{if(ready&&!requestId&&!action)void refreshStudio()})
   const closeStudio=():void=>{action=null;update();void refreshStudio();if(!input.disabled)input.focus()}
   modelsButton.addEventListener('click',()=>{if(!ready||requestId||action)return;action='settings';update();openModels(api,Boolean(activeChatId),()=>{void refreshStudio()},closeStudio)})
   promptButton.addEventListener('click',()=>{if(!ready||requestId||action)return;action='settings';update();openSystemPrompt(api,Boolean(workdir),closeStudio)})

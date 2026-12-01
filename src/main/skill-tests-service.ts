@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
+import { readdir, lstat } from 'node:fs/promises'
+import { removeTestWorkspace } from './skill-workspaces'
 import { join, dirname } from 'node:path'
 import type { query } from '@qwen-code/sdk'
 import type {
@@ -8,7 +10,8 @@ import type {
   SkillTestBatch,
   CreatorRequest,
   PlanSkillTestsRequest,
-  SkillTestSuiteInput
+  SkillTestSuiteInput,
+  WorkspaceCleanupResult
 } from '../shared/skill-tests'
 import type { SkillDocument } from '../shared/studio'
 import type { UiLanguage } from '../shared/desktop'
@@ -29,9 +32,11 @@ interface Options {
 export class SkillTestsService {
   readonly store: SkillTestsStore
   readonly runner: SkillTestRunner
+  private cleaning = false
+  private cleaningTargets = new Set<string>()
   private operation: { owner: number; abort: AbortController; kind: 'plan' | 'launch' } | undefined
   get busy(): boolean {
-    return Boolean(this.operation) || this.runner.running
+    return this.cleaning || Boolean(this.operation) || this.runner.running
   }
   cancel(owner?: number): void {
     if (this.operation && (owner === undefined || owner === this.operation.owner))
@@ -77,6 +82,8 @@ export class SkillTestsService {
       activeBatchId: this.runner.activeId,
       permissions: this.runner.permissions(owner),
       inputs: this.runner.inputs(owner),
+      defaultWorkspaceRoot: join(this.store.directory, 'workspaces'),
+      cleaning: this.cleaning,
       planning: this.operation?.kind === 'plan'
     }
   }
@@ -102,10 +109,30 @@ export class SkillTestsService {
       suite = { ...suite, cases: suite.cases.filter((c) => caseIds.includes(c.id)) }
     }
     const skill = this.options.skills.get(suite.scope, suite.skillId, suite.sourceCwd)
+    if (
+      suite.comparison &&
+      suite.cases.some((c) => c.checks.some((check) => check.kind === 'skill-used'))
+    )
+      throw Error(
+        'Remove skill-loading checks when comparing usefulness; evaluate the task outcome instead'
+      )
     return this.prepare(owner, 'launch', async (signal) => {
       const env = await this.options.environment(suite)
       if (signal.aborted) throw Error('Lab launch cancelled')
-      return this.runner.start(owner, suite, skill, env)
+      const reviewer = suite.reviewerModelProfileId
+        ? await this.options.environment({ ...suite, modelProfileId: suite.reviewerModelProfileId })
+        : env
+      const reference =
+        suite.comparison?.kind === 'versions'
+          ? this.options.skills.get(
+              suite.comparison.scope,
+              suite.comparison.skillId,
+              suite.sourceCwd
+            )
+          : undefined
+      if (reference && (!reference.entry.enabled || reference.entry.path === skill.entry.path))
+        throw Error('Choose a different enabled reference skill package')
+      return this.runner.start(owner, suite, skill, env, 'test', undefined, reviewer, reference)
     })
   }
   async plan(owner: number, value: unknown, cwd: string | null): Promise<SkillTestSuiteInput> {
@@ -116,7 +143,7 @@ export class SkillTestsService {
       typeof value.goal !== 'string' ||
       !value.goal.trim() ||
       value.goal.length > 12000 ||
-      !['manual', 'ai'].includes(String(value.mode)) ||
+      !['manual', 'ai', 'hybrid'].includes(String(value.mode)) ||
       (value.modelProfileId !== null && typeof value.modelProfileId !== 'string') ||
       typeof value.language !== 'string' ||
       value.language.length > 20
@@ -185,13 +212,47 @@ export class SkillTestsService {
     const scope = data.scope === 'project' && cwd ? 'project' : 'user',
       entry = this.options.skills.list(scope, cwd).entries.find((s) => s.name === data.skillName)
     if (!entry) throw Error('Import the matching skill before importing its scenarios')
+    let comparison: SkillTestSuite['comparison']
+    if (record(data.comparison) && data.comparison.kind === 'versions') {
+      const refScope = data.comparison.scope === 'project' && cwd ? 'project' : 'user'
+      const referenceName = data.comparison.skillName
+      const reference = this.options.skills
+        .list(refScope, cwd)
+        .entries.find((s) => s.name === referenceName)
+      if (!reference) throw Error('Import the reference skill version before importing the suite')
+      comparison = { kind: 'versions', scope: refScope, skillId: reference.id }
+    } else if (record(data.comparison) && data.comparison.kind === 'without-skill')
+      comparison = { kind: 'without-skill' }
+    else if (data.comparison != null) throw Error('Invalid comparison')
     return this.save(
-      { ...data, id: null, revision: null, scope, skillId: entry.id, modelProfileId: null },
+      {
+        ...data,
+        id: null,
+        revision: null,
+        scope,
+        skillId: entry.id,
+        modelProfileId: null,
+        reviewerModelProfileId: null,
+        workspaceRoot: null,
+        comparison
+      },
       cwd
     )
   }
   suiteJSON(id: string): string {
     const suite = this.store.get(id)
+    const comparison =
+      suite.comparison?.kind === 'versions'
+        ? {
+            kind: 'versions',
+            scope: suite.comparison.scope,
+            skillName: this.options.skills.get(
+              suite.comparison.scope,
+              suite.comparison.skillId,
+              suite.sourceCwd
+            ).entry.name
+          }
+        : suite.comparison
     return (
       JSON.stringify(
         {
@@ -201,7 +262,10 @@ export class SkillTestsService {
           revision: null,
           sourceCwd: undefined,
           skillId: undefined,
-          modelProfileId: null
+          modelProfileId: null,
+          reviewerModelProfileId: null,
+          workspaceRoot: null,
+          comparison
         },
         null,
         2
@@ -209,10 +273,10 @@ export class SkillTestsService {
     )
   }
   reportHTML(id: string, language: UiLanguage): string {
-    return skillTestReportHTML(this.store.run(id), language)
+    return skillTestReportHTML(this.runView(id), language)
   }
   reportJSON(id: string): string {
-    return JSON.stringify(this.store.run(id), null, 2) + '\n'
+    return JSON.stringify(this.runView(id), null, 2) + '\n'
   }
   builtin(): SkillDocument {
     const name = 'skill-creator',
@@ -279,6 +343,8 @@ export class SkillTestsService {
     })
   }
   installCreated(id: string): SkillDocument {
+    if (this.cleaning) throw Error('Wait for workspace cleanup to finish')
+    this.assertWorkspacesAvailable(id)
     const batch = this.store.run(id)
     if (
       batch.purpose !== 'creator' ||
@@ -297,18 +363,125 @@ export class SkillTestsService {
   exportFile(path: string, text: string): void {
     writeFileSync(path, text, { mode: 0o600 })
   }
+  review(id: string, caseId: string, verdict: unknown, comment: unknown): void {
+    if (
+      !['passed', 'failed'].includes(String(verdict)) ||
+      typeof comment !== 'string' ||
+      comment.length > 8000
+    )
+      throw Error('Invalid manual review')
+    const batch = this.store.run(id),
+      result = batch.cases.find((c) => c.id === caseId)
+    if (batch.status === 'running' || !result || ['queued', 'running'].includes(result.status))
+      throw Error('Finish the run before reviewing')
+    result.manualReview = {
+      verdict: verdict as 'passed' | 'failed',
+      comment,
+      at: new Date().toISOString()
+    }
+    this.store.saveRun(batch)
+    this.options.changed(this.runner.activeId ?? id, this.busy)
+  }
+  runView(id: string): SkillTestBatch {
+    const batch = this.store.run(id),
+      directory = this.store.workspaces.path(batch)
+    return {
+      ...batch,
+      workspaceDirectory: directory,
+      cases: batch.cases.map((c) => ({
+        ...c,
+        workspaceDirectory: join(directory, c.id, 'workspace')
+      }))
+    }
+  }
+  assertWorkspacesAvailable(id: string): void {
+    if (this.cleaningTargets.has(id) || this.store.run(id).workspacesClearedAt)
+      throw Error('Run workspace files have been cleared; the report is still available')
+  }
+  async clearWorkspaces(id?: string): Promise<WorkspaceCleanupResult> {
+    if (this.cleaning || this.operation) throw Error('Wait for the current Lab operation to finish')
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)))
+      throw Error('Invalid test run ID')
+    const activeId = this.runner.activeId
+    const reports = id ? [this.store.run(id)] : this.store.runs()
+    if (id && (id === activeId || reports[0].status === 'running'))
+      throw Error('Finish or cancel the run before clearing its workspace')
+    const reportIds = new Set(reports.map((r) => r.id))
+    const protectedIds = new Set(reports.filter((r) => r.status === 'running').map((r) => r.id))
+    if (activeId) protectedIds.add(activeId)
+    const result: WorkspaceCleanupResult = {
+      removedWorkspaces: 0,
+      updatedReports: 0,
+      skippedActive: protectedIds.size,
+      failures: []
+    }
+    this.cleaning = true
+    try {
+      this.options.changed(activeId ?? 'cleaning', true)
+      const ids = new Set(reports.filter((r) => !protectedIds.has(r.id)).map((r) => r.id))
+      if (!id) {
+        const parent = join(this.store.directory, 'workspaces')
+        try {
+          const stat = await lstat(parent)
+          if (stat.isSymbolicLink() || !stat.isDirectory())
+            throw Error('Test workspace is redirected; deletion refused')
+          for (const name of await readdir(parent))
+            if (/^[a-f0-9-]{36}$/.test(name) && !protectedIds.has(name)) ids.add(name)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+      this.cleaningTargets = ids
+      for (const target of ids) {
+        try {
+          // Active runs are excluded at the start; new launches stay locked during cleanup.
+          if (target === this.runner.activeId) {
+            result.skippedActive++
+            continue
+          }
+          if (
+            await removeTestWorkspace(
+              this.store.directory,
+              target,
+              reports.find((r) => r.id === target)
+            )
+          )
+            result.removedWorkspaces++
+          if (reportIds.has(target)) {
+            // Re-read after IO so a concurrent human verdict is preserved.
+            const report = this.store.run(target)
+            if (!report.workspacesClearedAt) {
+              report.workspacesClearedAt = new Date().toISOString()
+              this.store.saveRun(report)
+              result.updatedReports++
+            }
+          }
+        } catch (error) {
+          result.failures.push({
+            id: target,
+            message: error instanceof Error ? error.message : String(error)
+          })
+        }
+      }
+      return result
+    } finally {
+      this.cleaningTargets.clear()
+      this.cleaning = false
+      this.options.changed(this.runner.activeId ?? id ?? 'cleaning', this.runner.running)
+    }
+  }
   removeRun(id: string): void {
+    if (this.cleaning) throw Error('Wait for workspace cleanup to finish')
     if (!/^[a-f0-9-]{36}$/.test(id)) throw Error('Invalid test run ID')
     if (this.runner.activeId === id) throw Error('Cancel the active run before removing it')
     const report = join(this.store.directory, id + '.json'),
       backup = report + '.bak'
     if (!existsSync(report) && !existsSync(backup)) throw Error('Test report not found')
-    const parent = join(this.store.directory, 'workspaces'),
-      workspace = join(parent, id)
-    for (const path of [parent, workspace])
-      if (existsSync(path) && lstatSync(path).isSymbolicLink())
-        throw Error('Test workspace is redirected; deletion refused')
-    rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    const batch = existsSync(report)
+      ? this.store.run(id)
+      : (JSON.parse(readFileSync(backup, 'utf8')) as SkillTestBatch)
+    if (batch.id !== id) throw Error('Invalid test report')
+    this.store.workspaces.removeSync(batch)
     rmSync(report, { force: true })
     rmSync(backup, { force: true })
     this.options.changed(this.runner.activeId ?? id, this.busy)
