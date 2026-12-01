@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises'
+import { existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -464,9 +464,95 @@ test('native model catalogue follows project provider overrides, supports protoc
     assert.equal(models[0].model, 'local')
     assert.equal(models[0].source, 'project')
     assert.equal(models[0].provider, 'openai')
-    assert.equal(models[0].sourcePath, path)
+    assert.equal(models[0].sourcePath, realpathSync(path))
     const config = settings.testRuntimeConfig(project).settings
     assert.equal(config.security.customPolicy, true)
     assert.equal(config.tools.customOption, 'retain')
     assert.equal(config.generation.temperature, 0.3)
+  }))
+
+test('native model source paths and edits follow a project directory alias', (t) =>
+  fixture(async (base) => {
+    const target = join(base, 'target-project'),
+      alias = join(base, 'project-alias')
+    await mkdir(join(target, '.qwen'), { recursive: true })
+    const file = join(target, '.qwen/settings.json')
+    await writeFile(
+      file,
+      JSON.stringify({
+        modelProviders: { openai: [{ id: 'alias-model', name: 'Before', apiKey: 'KEEP_PRIVATE' }] }
+      })
+    )
+    try {
+      await symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch (error) {
+      if (['EPERM', 'EACCES'].includes(error.code)) {
+        t.skip('Directory links are unavailable in this environment')
+        return
+      }
+      throw error
+    }
+    const settings = new SettingsStore(base, {
+      QWEN_HOME: join(base, 'home'),
+      QWEN_CODE_SYSTEM_SETTINGS_PATH: join(base, 'system.json')
+    })
+    const [model] = settings.nativeModels(alias)
+    assert.equal(model.sourcePath, realpathSync(file))
+    assert.equal(model.sourcePath, realpathSync(join(alias, '.qwen/settings.json')))
+    settings.saveNativeModel(
+      {
+        id: model.id,
+        sourceRevision: model.sourceRevision,
+        label: 'After',
+        model: model.model,
+        provider: model.provider,
+        baseUrl: 'https://alias.test/v1'
+      },
+      alias
+    )
+    const saved = JSON.parse(await readFile(file, 'utf8')).modelProviders.openai[0]
+    assert.equal(saved.name, 'After')
+    assert.equal(saved.apiKey, 'KEEP_PRIVATE')
+    assert.equal(settings.nativeModels(target)[0].sourcePath, model.sourcePath)
+  }))
+
+test('native connection detection resolves settings.env credentials across restarts without changing process env', () =>
+  fixture(async (base) => {
+    const home = join(base, 'qwen'),
+      project = join(base, 'project')
+    await mkdir(home)
+    await mkdir(join(project, '.qwen'), { recursive: true })
+    const options = { QWEN_HOME: home, QWEN_CODE_SYSTEM_SETTINGS_PATH: join(base, 'system.json') }
+    await writeFile(
+      join(home, 'settings.json'),
+      JSON.stringify({
+        env: { PROXYAPI_API_KEY: 'USER_PRIVATE' },
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'model-1' },
+        modelProviders: {
+          openai: [
+            { id: 'model-1', envKey: 'PROXYAPI_API_KEY', baseUrl: 'https://example.invalid/v1' }
+          ]
+        }
+      })
+    )
+    await writeFile(
+      join(project, '.qwen', 'settings.json'),
+      JSON.stringify({ env: { PROXYAPI_API_KEY: 'PROJECT_PRIVATE' } })
+    )
+    const external = {}
+    const before = process.env.PROXYAPI_API_KEY
+    const settings = new SettingsStore(base, options)
+    assert.equal(settings.connectionConfigured(null, external), true)
+    assert.equal(settings.connectionConfigured(project, external), true)
+    assert.equal(new SettingsStore(base, options).connectionConfigured(project, {}), true)
+    assert.equal(settings.connectionConfigured(project, { PROXYAPI_API_KEY: '' }), false)
+    assert.equal(process.env.PROXYAPI_API_KEY, before)
+    assert.equal(Object.keys(external).length, 0)
+    const raw = await readFile(join(home, 'settings.json'), 'utf8')
+    await writeFile(
+      join(home, 'settings.json'),
+      raw.replace('PROXYAPI_API_KEY":"USER_PRIVATE', 'SOME_OTHER_KEY":"USER_PRIVATE')
+    )
+    assert.equal(settings.connectionConfigured(null, { OPENAI_API_KEY: 'unrelated-key' }), false)
   }))
