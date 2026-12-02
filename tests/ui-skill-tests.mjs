@@ -189,6 +189,25 @@ try {
   await click('[data-suite]')
   await wait(() => el('#test-suite-name'))
   assert.equal(all('[data-test-case]').length, 4)
+  assert.equal(el('#lab-suite-settings').hidden, true)
+  assert.equal(el('#lab-suite-scenarios').hidden, false)
+  assert.ok(el('#test-case-remove').classList.contains('button-danger'))
+  await click('#test-case-remove')
+  await click('.chat-dialog .chat-dialog-actions button:first-child')
+  assert.equal(all('[data-test-case]').length, 4)
+  await click('#test-case-remove')
+  await click('.chat-dialog .button-danger')
+  assert.equal(all('[data-test-case]').length, 3)
+  await click('#test-suite-save')
+  await wait(() => el('.settings-message').textContent === 'Все изменения сохранены')
+  assert.equal((await h.invoke('get-skill-tests')).value.suites[0].cases.length, 3)
+  await click('#lab-tab-settings')
+  assert.equal(el('#lab-suite-settings').hidden, false)
+  assert.ok(el('.lab-workspace-explanation code').textContent.includes('<run-id>'))
+  el('#lab-tab-settings').dispatchEvent(
+    new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+  )
+  assert.equal(el('#lab-tab-scenarios').getAttribute('aria-selected'), 'true')
   // Import suite is editable without mandatory manual saves; fixtures and checks have form controls.
   const suite = (await h.invoke('get-skill-tests')).value.suites[0]
   const compact = await h.invoke('save-skill-test-suite', {
@@ -210,6 +229,7 @@ try {
   await click('[data-suite]')
   await mkdir(join(base, 'custom-workspaces'))
   const customRoot = await realpath(join(base, 'custom-workspaces'))
+  await click('#lab-tab-settings')
   const defaultPath = el('#test-workspace-setting input').value
   assert.ok(defaultPath.endsWith('workspaces'))
   await click('#test-workspace-setting .lab-workspace-path button')
@@ -223,6 +243,19 @@ try {
   await wait(() => el('#test-workspace-setting input').value === customRoot)
   h.folder = folder
   fill('#test-suite-name', 'Renamed suite')
+  await click('#lab-tab-scenarios')
+  assert.equal(el('.lab-check-path-help').dataset.pathKind, 'relative')
+  const externalCriterion = join(base, 'external-result.json')
+  fill('.lab-check-path-input', externalCriterion)
+  assert.equal(el('.lab-check-path-help').dataset.pathKind, 'absolute')
+  await click('#test-suite-save')
+  await wait(() => el('.settings-message').textContent === 'Все изменения сохранены')
+  assert.equal(
+    (await h.invoke('get-skill-tests')).value.suites[0].cases[0].checks[0].path,
+    externalCriterion
+  )
+  fill('.lab-check-path-input', 'result.txt')
+  assert.ok(all('.test-check select option').some((o) => o.value === 'directory-exists'))
   await click('#test-fixture-add')
   fill('.test-fixture input', 'input.txt')
   fill('.test-fixture textarea', 'Fixture input')

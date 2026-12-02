@@ -5,6 +5,7 @@ import {
   readFileSync,
   existsSync,
   lstatSync,
+  statSync,
   realpathSync,
   opendirSync,
   copyFileSync,
@@ -24,9 +25,10 @@ import type {
   TestArtifact,
   TestDialogueInput
 } from '../shared/skill-tests'
+import { absoluteCheckPathKind, checkUsesPath } from '../shared/check-path'
 import { SkillPackage } from './skill-package'
 import { parseSkill } from './skills-store'
-import { SkillTestsStore, testPath, suiteDefinition, record } from './skill-tests-store'
+import { SkillTestsStore, testPath, checkPath, suiteDefinition, record } from './skill-tests-store'
 import { SkillTestInput } from './skill-test-input'
 import { SkillTestRoles } from './skill-test-roles'
 import { Transcript } from './transcript'
@@ -57,9 +59,22 @@ function safeFile(root: string, path: string): string {
   }
   return target
 }
+export function resolvedCheckPath(root: string, value: string): string {
+  const path = checkPath(value),
+    kind = absoluteCheckPathKind(path)
+  if (!kind) return safeFile(root, path)
+  if ((kind === 'windows') !== (process.platform === 'win32'))
+    throw Error('This absolute path belongs to another operating system')
+  return resolve(path)
+}
 function contents(root: string, path: string): string {
-  const file = safeFile(root, path),
-    st = lstatSync(file)
+  return fileContents(safeFile(root, path))
+}
+function checkedContents(root: string, path: string): string {
+  return fileContents(resolvedCheckPath(root, path))
+}
+function fileContents(file: string): string {
+  const st = statSync(file)
   if (!st.isFile() || st.size > 512000) throw Error('Expected a regular file up to 512 KB')
   return readFileSync(file, 'utf8')
 }
@@ -84,21 +99,37 @@ export function evaluateScenario(
   skillUsed: boolean
 ): TestCheckResult[] {
   return scenario.checks.map((check) => {
+    let resolvedPath: string | undefined
     try {
+      if (checkUsesPath(check.kind)) resolvedPath = resolvedCheckPath(workspace, check.path!)
       let passed = false,
         detail = ''
-      if (check.kind === 'file-exists' || check.kind === 'file-absent') {
-        const file = safeFile(workspace, check.path!),
-          present = existsSync(file) && lstatSync(file).isFile()
-        passed = check.kind === 'file-exists' ? present : !present
-        detail = present ? 'File exists' : 'File absent'
+      if (
+        ['file-exists', 'file-absent', 'directory-exists', 'directory-absent'].includes(check.kind)
+      ) {
+        let present = false
+        try {
+          const entry = statSync(resolvedPath!)
+          present = check.kind.startsWith('directory-') ? entry.isDirectory() : entry.isFile()
+        } catch (error) {
+          if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))
+            throw error
+        }
+        passed = check.kind.endsWith('-exists') ? present : !present
+        detail = check.kind.startsWith('directory-')
+          ? present
+            ? 'Directory exists'
+            : 'Directory absent'
+          : present
+            ? 'File exists'
+            : 'File absent'
       } else if (check.kind === 'file-contains' || check.kind === 'file-equals') {
-        const text = contents(workspace, check.path!)
+        const text = checkedContents(workspace, check.path!)
         passed =
           check.kind === 'file-contains' ? text.includes(String(check.value)) : text === check.value
         detail = passed ? 'File check passed' : text.slice(0, 500)
       } else if (check.kind === 'json-equals') {
-        let actual: unknown = JSON.parse(contents(workspace, check.path!))
+        let actual: unknown = JSON.parse(checkedContents(workspace, check.path!))
         if (check.pointer)
           for (const part of check.pointer.slice(1).split('/')) {
             if (
@@ -114,11 +145,11 @@ export function evaluateScenario(
         passed = canonical(actual) === canonical(check.value)
         detail = JSON.stringify(actual).slice(0, 500)
       } else if (check.kind === 'skill-valid') {
-        const parsed = parseSkill(contents(workspace, check.path!))
+        const parsed = parseSkill(checkedContents(workspace, check.path!))
         passed = true
         detail = 'Valid SKILL.md: ' + parsed.meta.name
       } else if (check.kind === 'test-suite-valid') {
-        const data: unknown = JSON.parse(contents(workspace, check.path!))
+        const data: unknown = JSON.parse(checkedContents(workspace, check.path!))
         if (
           !record(data) ||
           data.version !== 1 ||
@@ -146,11 +177,12 @@ export function evaluateScenario(
         passed = skillUsed === check.value
         detail = skillUsed ? 'Skill was loaded' : 'No skill load was observed'
       }
-      return { check, passed, detail }
+      return { check, passed, detail, ...(resolvedPath ? { resolvedPath } : {}) }
     } catch (error) {
       return {
         check,
         passed: false,
+        ...(resolvedPath ? { resolvedPath } : {}),
         detail: error instanceof Error ? error.message : String(error)
       }
     }

@@ -156,9 +156,65 @@ export function boundedRoleContext(result: SkillTestCaseResult): {
     }
   }
 }
+/** A private compatibility retry; never rewrite the user's model configuration. */
+export function withoutRoleReasoning(settings: Record<string, unknown>): Record<string, unknown> {
+  const next = structuredClone(settings)
+  const generation = (value: unknown): Record<string, unknown> => {
+    const config = record(value) ? value : {}
+    config.reasoning = false
+    config.thinkingMandatory = false
+    for (const key of ['extra_body', 'samplingParams']) {
+      if (!record(config[key])) continue
+      delete config[key].reasoning
+      delete config[key].reasoning_effort
+    }
+    return config
+  }
+  const model = record(next.model) ? next.model : {}
+  model.reasoningEffort = 'none'
+  model.generationConfig = generation(model.generationConfig)
+  next.model = model
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(visit)
+      return
+    }
+    if (!record(value)) return
+    if ('generationConfig' in value || typeof value.id === 'string')
+      value.generationConfig = generation(value.generationConfig)
+    if (record(value.capabilities)) delete value.capabilities.reasoning
+    for (const [key, child] of Object.entries(value)) {
+      if (key !== 'generationConfig' && key !== 'capabilities') visit(child)
+    }
+  }
+  visit(next.modelProviders)
+  return next
+}
+
 export class SkillTestRoles {
   constructor(private launch: typeof query) {}
   async ask(
+    role: 'planner' | 'actor' | 'reviewer',
+    payload: unknown,
+    env: TestEnvironment,
+    directory: string,
+    signal: AbortSignal
+  ): Promise<string> {
+    try {
+      return await this.askOnce(role, payload, env, directory, signal)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      if (signal.aborted || !/Unknown parameter:\s*['"]reasoning['"]/i.test(detail)) throw error
+      return await this.askOnce(
+        role,
+        payload,
+        { ...env, settings: withoutRoleReasoning(env.settings) },
+        directory,
+        signal
+      )
+    }
+  }
+  private async askOnce(
     role: 'planner' | 'actor' | 'reviewer',
     payload: unknown,
     env: TestEnvironment,
@@ -229,18 +285,28 @@ export class SkillTestRoles {
         const next = await waitFor(iterator.next(), abort.signal, 90000, 'Lab role timed out')
         if (next.done) break
         if (next.value.type === 'result') {
+          if (next.value.is_error)
+            throw Error(
+              `Lab ${role}: ${next.value.subtype}: ${next.value.error?.message ?? 'CLI returned an error'}`
+            )
           success = !next.value.is_error
           answer = typeof next.value.result === 'string' ? next.value.result : ''
         }
       }
-      if (!success || !answer.trim()) throw Error('Lab role did not return a successful response')
+      if (!success || !answer.trim())
+        throw Error(`Lab ${role}: CLI did not return a nonempty successful response`)
       return answer
     } finally {
       clearTimeout(timeout)
       abort.abort()
       await closeSession(session)
       signal.removeEventListener('abort', cancel)
-      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      rmSync(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100
+      })
     }
   }
   async next(
@@ -277,7 +343,10 @@ export class SkillTestRoles {
     signal: AbortSignal
   ): Promise<TestAssessment[]> {
     const payload = {
-      requirements: scenario.dialogue?.criteria.map((text, i) => ({ id: 'r' + (i + 1), text })),
+      requirements: scenario.dialogue?.criteria.map((text, i) => ({
+        id: 'r' + (i + 1),
+        text
+      })),
       task: scenario.prompt,
       ...boundedRoleContext(result),
       stopReason: result.stopReason

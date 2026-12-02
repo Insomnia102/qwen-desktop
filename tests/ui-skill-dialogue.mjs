@@ -219,7 +219,7 @@ try {
     el('#test-case-prompt').value,
     (await h.invoke('get-skill-tests')).value.suites[0].cases[1].prompt
   )
-  assert.equal(el('#test-case-prompt').closest('fieldset').disabled, true)
+  assert.equal(el('#test-case-prompt').disabled, true)
   await click('[data-test-run="' + activeRunId + '"]')
   await wait(() => el('#test-dialogue-reply'))
 

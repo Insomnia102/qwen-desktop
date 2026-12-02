@@ -1,3 +1,4 @@
+import type { SettingsModelsView, SettingsModelMutation } from './settings-models'
 export type Reply<T = undefined> = { ok: true; value: T } | { ok: false; error: string }
 export type PermissionDecision = 'allow-once' | 'allow-session' | 'deny'
 export type TurnStatus = 'running' | 'done' | 'stopped' | 'error' | 'interrupted'
@@ -102,6 +103,8 @@ export interface QwenAPI {
   renameChat(chatId: string, title: string): Promise<Reply<WorkspaceView>>
   deleteChat(chatId: string): Promise<Reply<WorkspaceView>>
   setMode(mode: ApprovalMode | null): Promise<Reply<WorkspaceView>>
+  getSettingsModels(scope: 'user' | 'project'): Promise<Reply<SettingsModelsView>>
+  changeSettingsModel(request: SettingsModelMutation): Promise<Reply<{ models: SettingsModelsView; workspace: WorkspaceView }>>
   getSettings(scope: 'user' | 'project'): Promise<Reply<SettingsView>>
   saveSettings(request: SettingsSaveRequest): Promise<Reply<{ settings: SettingsView; workspace: WorkspaceView }>>
   getCoreTools(scope: 'user' | 'project'): Promise<Reply<CoreToolsView>>

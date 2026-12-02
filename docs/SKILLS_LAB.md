@@ -190,3 +190,26 @@ Large skill directories load in pages of 200 entries; **Load more** opens subseq
 Use **HTML report** on a run to save one standalone, offline report with a summary, scenario settings, conversation, assessments with evidence anchors, checks, trace and artifact paths. It follows the system theme and can be printed to PDF. This is a snapshot at export time, including for active runs. Artifact contents are not embedded. Internal history and portable suite export remain JSON.
 
 Export/import suites as version-1 JSON. Imports resolve the installed skill by name and bind the current source project. Suite exports omit keys, internal IDs and source paths. Application test fixtures remain in the source tree for automated regression tests and are excluded from packaged application examples.
+
+### Lab navigation and filesystem checks
+
+**Suite settings** contains the skill, models, invocation options and workspace parent. **Scenarios** contains scenario tabs, prompts, dialogue and checks. Delete the selected scenario with the red button beside its heading; deleting a suite is a separate action under its settings. Workspace cleanup and history deletion are separate actions in the library sidebar.
+
+The selected workspace folder is a parent, not the actual process cwd. With `/Users/name/tests` selected, each scenario runs at `/Users/name/tests/qwen-desktop-tests/<run-id>/<scenario-id>/workspace/`. With no custom parent, it runs at `<app-data>/skill-tests/workspaces/<run-id>/<scenario-id>/workspace/`. The settings panel shows this layout; the report shows and copies the actual paths. Choosing a parent does not copy its existing contents into a scenario or automatically add an output location to the prompt.
+
+File and JSON checks accept relative paths such as `output/report.json` or native absolute paths such as `/Users/name/results/report.json` and `C:\Users\name\results\report.json`. Relative paths are resolved against the scenario workspace. Absolute paths are checked exactly as supplied, independently of where the agent saved its output. Paths from another OS fail explicitly. External files are read only by the checker and are excluded from Lab workspace cleanup. Fixture inputs and artifact previews still require safe workspace-relative paths.
+
+Use **Directory exists** / **Directory absent** for folders; **File exists** checks regular files. Existence checks inspect the state at evaluation time and do not prove a file was newly created. Shared absolute outputs also remain shared across scenarios and comparison variants. Tell the agent where to save results in the scenario prompt.
+
+
+## Просмотр активного прогона и ручное принятие
+
+Во время прогона можно открыть набор, переключать вкладки и просматривать любой сценарий. Изменение сценариев и запуск новых прогонов заблокированы до завершения текущего. Обновления событий сохраняют выбранный экран, прокрутку, раскрытые блоки и текст ответа.
+
+После завершения прогона откройте «Ручная проверка». «Всё хорошо» принимает сценарий, «Есть проблема» отклоняет его. Ручной вердикт определяет итоговый цвет, статус и сводные счётчики в Lab и новом HTML-экспорте. Исходный автоматический статус, проверки файлов, оценки ИИ и доказательства остаются сохранены. Повторная ручная оценка заменяет текущий ручной вердикт. Ранее экспортированный HTML — неизменяемый снимок: после оценки экспортируйте отчёт заново.
+
+## Модели в настройках CLI
+
+«Настройки → Модели и провайдеры» позволяет добавлять, переименовывать и удалять модели в настоящем settings.json выбранной области. Здесь же выбирается модель CLI по умолчанию. При редактировании сохраняются неизвестные параметры, настройки reasoning, комментарии и существующие ключи. При внешнем изменении файла потребуется перезагрузить настройки.
+
+Модели из системной политики доступны только для чтения. Для изменения модели из другой области переключите «Для всех проектов / Для текущей папки». Для ключа можно указать имя переменной окружения, включая раздел env в settings.json; ввод нового ключа сохраняет его в этом файле открытым текстом. Профиль, явно выбранный в чате или наборе Lab, имеет собственную модель и не переключается при смене значения CLI по умолчанию.

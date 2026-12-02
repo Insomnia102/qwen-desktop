@@ -1,3 +1,4 @@
+import {renderSettingsModels} from './settings-models-panel'
 import {t,msg,translateMessage} from '../../shared/i18n'
 import type { QwenAPI, WorkspaceView } from '../../shared/qwen'
 import { SETTINGS_FIELDS, type SettingDefinition, type SettingValue, type SettingsScope, type SettingsView } from '../../shared/settings'
@@ -50,6 +51,8 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
   dialog.append(header, body, path, message, footer)
   document.body.append(dialog)
   let currentScope: SettingsScope = 'user'
+  const modelsSection = t('Модели и провайдеры')
+  let disposeModels: (()=>void)|undefined
   let section = SETTINGS_FIELDS[0].section
   let busy = false, closed = false
   const drafts = new Map<SettingsScope, { view: SettingsView; changes: Record<string, SettingValue | null> }>()
@@ -66,7 +69,7 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
     const draft = current()
     save.disabled = busy || !draft || !Object.keys(draft.changes).length
     reload.disabled = busy; cancel.disabled = busy
-    fields.disabled = busy; search.disabled = busy
+    fields.disabled = busy; search.disabled = busy || section === modelsSection
     for (const [scope, button] of scopeButtons) {
       button.disabled = busy || (scope === 'project' && !hasProject)
       button.setAttribute('aria-pressed', String(scope === currentScope))
@@ -153,15 +156,30 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
   }
   function render(): void {
     const draft = current()
+    disposeModels?.(); disposeModels=undefined
     navigation.replaceChildren(); fields.replaceChildren()
-    for (const name of [...new Set(SETTINGS_FIELDS.map(field => field.section))]) {
+    for (const name of [modelsSection,...new Set(SETTINGS_FIELDS.map(field => field.section))]) {
       const button = document.createElement('button')
+      if(name===modelsSection)button.id='settings-models-section'
       button.type = 'button'; button.textContent = name; button.dataset.active = String(name === section)
       button.addEventListener('click', () => { section = name; search.value = ''; render() })
       navigation.append(button)
     }
     if (draft) {
       path.textContent = t('Изменяемый файл')+': '+draft.view.path; path.title = draft.view.path
+      if(section===modelsSection){
+        disposeModels=renderSettingsModels(fields,api,currentScope,workspace=>{
+          onSaved(workspace)
+          // Catalog writes change the same JSON revision; preserve pending scalar edits.
+          void api.getSettings(currentScope).then(reply=>{
+            if(closed||!reply.ok)return
+            const draft=drafts.get(reply.value.scope)
+            if(draft)draft.view=reply.value
+            update()
+          })
+        },status)
+        update();return
+      }
       const term = search.value.trim().toLocaleLowerCase()
       const selected = SETTINGS_FIELDS.filter(field => term ? `${field.label} ${SETTINGS_HELP[field.key] ?? field.description ?? ''}`.toLocaleLowerCase().includes(term) : field.section === section)
       for (const definition of selected) fields.append(renderField(definition))
@@ -187,7 +205,7 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
     } catch (error) { if (!closed) status(error instanceof Error ? error.message : String(error), true) }
     finally { busy = false; if (!closed) { render(); update() } }
   }
-  const close = (): void => { if (!busy) { closed = true; dialog.close(); dialog.remove(); onClose() } }
+  const close = (): void => { if (!busy) { closed = true; disposeModels?.(); dialog.close(); dialog.remove(); onClose() } }
   cancel.addEventListener('click', close)
   dialog.addEventListener('cancel', event => { event.preventDefault(); close() })
   reload.addEventListener('click', () => { void load(currentScope, true) })

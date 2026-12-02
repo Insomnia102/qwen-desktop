@@ -49,3 +49,16 @@
   .setting-info { flex-basis: 100%; }
   .setting-control { width: 100%; justify-content: flex-end; }
 }
+
+.settings-models { padding:18px 0; }
+.settings-current-model { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; padding:16px; border:1px solid var(--accent-border); border-radius:12px; background:var(--accent-soft); }
+.settings-current-model > :is(strong,p) { grid-column:1/-1; margin:0; }
+.settings-current-model select { min-width:0; width:100%; }
+.settings-models :is(input:not([type=checkbox]),select) { padding:9px 11px; border:1px solid var(--border-strong); border-radius:8px; color:var(--text); background:var(--surface-0); font:inherit; }
+.settings-models .mcp-form-fields { border:0; margin:0; padding:0; display:grid; gap:14px; }
+.settings-models input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
+.settings-model-editor { padding:18px; border:1px solid var(--accent-border); border-radius:12px; margin-top:16px; background:var(--surface-0); }
+.settings-model-card { display:flex; flex-direction:column; align-items:flex-start; gap:8px; padding:16px; margin:12px 0; border:1px solid var(--border); border-radius:12px; }
+.settings-model-card :is(small,code),.settings-model-path { overflow-wrap:anywhere; font-size:11px; color:var(--muted); }
+.settings-model-path { margin:12px 0; }
+.settings-model-selected { border-radius:20px; padding:3px 9px; color:var(--success); background:var(--surface-2); font-size:11px; }
