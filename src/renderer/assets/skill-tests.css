@@ -767,3 +767,401 @@
 .lab-workspace-path button {
   flex-shrink: 0;
 }
+
+/* Skills Lab: library actions, suite settings and scenario editing have distinct homes. */
+.skill-tests-dialog {
+  width: min(1480px, calc(100vw - 32px));
+  height: min(980px, calc(100vh - 32px));
+}
+.skill-tests-dialog .settings-header {
+  display: block;
+}
+.skill-tests-dialog .lab-toolbar {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.skill-tests-dialog .studio-body {
+  grid-template-columns: 242px minmax(0, 1fr);
+  overflow: hidden;
+}
+.lab-sidebar {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--sidebar);
+}
+.lab-sidebar .studio-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 0;
+}
+.lab-library-actions {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border-top: 1px solid var(--border);
+}
+.lab-library-actions h3 {
+  margin: 0 0 2px;
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.lab-library-actions .button {
+  width: 100%;
+  text-align: left;
+}
+.skill-tests-dialog .studio-detail {
+  padding: 24px;
+  overflow-y: auto;
+}
+.skill-tests-dialog .test-suite-form {
+  display: block;
+  max-width: 1040px;
+  margin: 0 auto;
+}
+.skill-tests-dialog .mcp-form-fields {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.skill-tests-dialog .lab-guide {
+  display: block;
+  margin: 0 0 20px;
+  padding: 18px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.lab-guide-title {
+  display: block;
+  font-size: 14px !important;
+  font-weight: 650;
+  margin-bottom: 14px;
+  line-height: 1.5;
+}
+.lab-steps {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  padding: 0;
+  margin: 0;
+}
+.lab-steps li > * {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 3px 9px;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+}
+.lab-steps strong {
+  font-size: 12px !important;
+  margin: 0;
+  line-height: 1.5;
+}
+.lab-steps small {
+  grid-column: 2;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.lab-step-number {
+  display: grid;
+  place-items: center;
+  grid-row: span 2;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+.lab-step-button:hover .lab-step-number {
+  background: var(--accent-fill);
+  color: #fff;
+}
+.lab-view-tabs {
+  display: flex;
+  gap: 5px;
+  padding: 5px;
+  margin-bottom: 20px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 12px;
+}
+.lab-view-tabs button {
+  flex: 1;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.lab-view-tabs button[aria-selected='true'] {
+  background: var(--surface-1);
+  border-color: var(--border-strong);
+  color: var(--text);
+  box-shadow: 0 2px 5px #0001;
+}
+.lab-settings-pane,
+.lab-scenario-pane {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  animation: lab-pane-enter 0.18s ease-out;
+}
+.lab-section-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.lab-section-heading h3 {
+  font-size: 16px;
+  font-weight: 650;
+  margin: 0;
+  line-height: 1.5;
+}
+.skill-tests-dialog .test-config-grid {
+  gap: 18px;
+}
+.skill-tests-dialog .mcp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.skill-tests-dialog .lab-workspace-setting {
+  padding: 18px;
+  border-radius: 13px;
+  background: var(--surface-1);
+  margin: 0;
+}
+.lab-workspace-explanation {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.lab-workspace-explanation strong {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.lab-workspace-explanation code {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: var(--surface-0);
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.lab-workspace-explanation p {
+  margin-top: 9px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.skill-tests-dialog .test-case-tabs {
+  margin: 0;
+  padding: 10px 0;
+  border-top: 0;
+}
+.test-case-tab {
+  min-height: 36px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.skill-tests-dialog .test-fixtures,
+.skill-tests-dialog .test-checks {
+  gap: 12px;
+}
+.skill-tests-dialog .test-check {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 16px;
+  background: var(--surface-1);
+  border-radius: 12px;
+}
+.test-check > select {
+  grid-column: 1;
+  width: 100%;
+}
+.test-check > .lab-check-remove {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 36px;
+}
+.test-check > .lab-check-path-input,
+.test-check > .lab-check-path-help,
+.test-check > textarea {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+.lab-check-path-help {
+  color: var(--muted);
+  line-height: 1.65;
+  font-size: 11px;
+}
+.lab-check-path-help[data-path-kind='absolute'] {
+  color: var(--accent);
+}
+.skill-tests-dialog .test-run-heading {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.test-run-heading h3 {
+  margin-right: auto;
+}
+.skill-tests-dialog .settings-footer {
+  gap: 8px;
+}
+#test-suite-discard {
+  margin-right: auto;
+}
+.lab-workspace-path {
+  width: auto;
+  max-width: 100%;
+}
+@keyframes lab-pane-enter {
+  from {
+    opacity: 0.5;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (max-width: 900px) {
+  .skill-tests-dialog .studio-body {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+  .skill-tests-dialog .studio-detail {
+    padding: 16px;
+  }
+  .lab-steps {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .skill-tests-dialog .test-config-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 620px) {
+  .skill-tests-dialog {
+    width: calc(100vw - 16px);
+    height: calc(100vh - 16px);
+  }
+  .skill-tests-dialog .studio-body {
+    display: flex;
+    flex-direction: column;
+  }
+  .lab-sidebar {
+    max-height: 160px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .lab-library-actions {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 8px;
+  }
+  .lab-library-actions h3 {
+    display: none;
+  }
+  .lab-library-actions .button {
+    width: auto;
+    min-height: 30px;
+    font-size: 10px;
+  }
+  .skill-tests-dialog .studio-detail {
+    flex: 1;
+    min-height: 0;
+  }
+  .lab-section-heading .mcp-form-actions {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lab-settings-pane,
+  .lab-scenario-pane {
+    animation: none;
+  }
+}
+
+.skill-tests-dialog .settings-footer > button:first-child {
+  margin-right: 0;
+}
+
+.skill-tests-dialog .lab-view-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+.lab-section-heading {
+  position: sticky;
+  top: 62px;
+  z-index: 3;
+  background: var(--surface-0);
+  padding: 8px 0;
+}
+
+.lab-workspace-location {
+  min-width: 0;
+  margin: 10px 0;
+}
+.lab-path-caption {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.test-case-result > .lab-workspace-location {
+  margin: 12px;
+}
+
+/* Live content is restored explicitly; browser anchoring must not move it a second time. */
+.skill-tests-dialog .studio-detail { overflow-anchor: none; }
+.skill-tests-dialog :is(.lab-view-tabs, .lab-section-heading) { position: static; }
+.skill-tests-dialog .lab-switch-row { display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:20px; padding:14px; border:1px solid var(--border); border-radius:10px; }
+.skill-tests-dialog .lab-switch-row > span { flex:1; }
+.skill-tests-dialog .lab-switch-row input.setting-switch { appearance:none; width:40px; min-width:40px; height:24px; padding:0; margin:0; border-radius:999px; flex:0 0 40px; }
+.skill-tests-dialog .lab-switch-row input.setting-switch::after { width:16px; height:16px; top:3px; left:3px; }
+.skill-tests-dialog .lab-switch-row input.setting-switch:checked::after { left:19px; }
+.lab-final-verdict { margin:14px; padding:16px; border:1px solid var(--success); border-left:4px solid var(--success); border-radius:10px; background:var(--surface-0); }
+.lab-final-verdict[data-verdict=failed] { border-color:var(--danger); }
+.lab-final-verdict strong { color:var(--success); }
+.lab-final-verdict[data-verdict=failed] strong { color:var(--danger); }
+.lab-final-verdict :is(p,time) { margin-top:6px; font-size:12px; overflow-wrap:anywhere; }
+.test-case-result[data-status=passed] { border-left:4px solid var(--success); }
+.test-case-result[data-status=failed] { border-left:4px solid var(--danger); }
+.lab-manual-review button[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:2px; }

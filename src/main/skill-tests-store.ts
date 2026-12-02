@@ -11,6 +11,7 @@ import {
   realpathSync,
   lstatSync
 } from 'node:fs'
+import { absoluteCheckPathKind, checkUsesPath } from '../shared/check-path'
 import { WorkspacePaths, workspaceRootValue } from './skill-workspaces'
 import { join, isAbsolute } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -47,6 +48,20 @@ export function testPath(path: unknown): string {
     throw Error('Use a safe relative file path')
   return path
 }
+export function checkPath(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value.length > 8192 ||
+    /[\x00-\x1f]/.test(value)
+  )
+    throw Error('Enter a relative workspace path or an absolute file path')
+  if (absoluteCheckPathKind(value)) {
+    if (/^\\\\[?.]\\/.test(value)) throw Error('Device paths cannot be used in checks')
+    return value
+  }
+  return testPath(value)
+}
 function text(v: unknown, max: number, empty = false): string {
   if (typeof v !== 'string' || v.length > max || (!empty && !v.trim()))
     throw Error('Invalid or empty text field')
@@ -63,6 +78,8 @@ export function checkDefinition(value: unknown): TestCheck {
     ![
       'file-exists',
       'file-absent',
+      'directory-exists',
+      'directory-absent',
       'file-contains',
       'file-equals',
       'json-equals',
@@ -76,13 +93,7 @@ export function checkDefinition(value: unknown): TestCheck {
     throw Error('Unknown test check')
   const kind = value.kind as TestCheck['kind'],
     check: TestCheck = { kind }
-  if (
-    kind.startsWith('file-') ||
-    kind === 'json-equals' ||
-    kind === 'skill-valid' ||
-    kind === 'test-suite-valid'
-  )
-    check.path = testPath(value.path)
+  if (checkUsesPath(kind)) check.path = checkPath(value.path)
   if (['file-contains', 'file-equals', 'answer-contains', 'tool-used'].includes(kind))
     check.value = text(value.value, 50000, kind === 'file-equals')
   if (kind === 'skill-used') {

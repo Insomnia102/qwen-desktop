@@ -1,0 +1,345 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Shared visual system: navigation, dialogs, forms and destructive actions. */
+:root,
+:root[data-theme='dark'] {
+  --canvas: #111318;
+  --sidebar: #15171f;
+  --surface-0: #14161d;
+  --surface-1: #1b1e28;
+  --surface-2: #242837;
+  --surface-3: #30364a;
+  --bubble: #1b1e28;
+  --user-bubble: #29253e;
+  --border: #303546;
+  --border-strong: #505a74;
+  --text: #f0f1f7;
+  --text-secondary: #c4cada;
+  --muted: #989fb3;
+  --accent: #b6a5ff;
+  --accent-fill: #795de1;
+  --accent-soft: #2b2542;
+  --accent-border: #6d58ad;
+  --danger: #ff999f;
+  --danger-fill: #bb3345;
+  --danger-hover: #a72b3c;
+  --danger-border: #d24e60;
+  --panel-shadow: 0 24px 90px #0007;
+}
+:root[data-theme='light'] {
+  --canvas: #f5f6fa;
+  --sidebar: #eef0f7;
+  --surface-0: #f3f5fa;
+  --surface-1: #fff;
+  --surface-2: #e9edf6;
+  --surface-3: #dbe2f1;
+  --bubble: #fff;
+  --user-bubble: #eee8fc;
+  --border: #d8deeb;
+  --border-strong: #a7b3cc;
+  --text: #20283a;
+  --text-secondary: #48566f;
+  --muted: #63718b;
+  --accent: #6541be;
+  --accent-fill: #7452d2;
+  --accent-soft: #eee8fc;
+  --accent-border: #b59de7;
+  --danger: #a91f36;
+  --danger-fill: #be2942;
+  --danger-hover: #a81f36;
+  --danger-border: #b8243d;
+  --panel-shadow: 0 24px 90px #26375926;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  background: var(--canvas);
+}
+.sidebar {
+  border-right-color: var(--border);
+}
+.brand {
+  padding: 26px 22px;
+}
+.brand-logo {
+  filter: drop-shadow(0 3px 9px #8065e933);
+}
+.nav-menu {
+  gap: 5px;
+}
+.nav-item {
+  min-height: 42px;
+  border: 1px solid transparent;
+}
+.nav-item:not(:disabled):hover {
+  border-color: var(--border);
+}
+.nav-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.nav-label {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+.sidebar-footer {
+  background: var(--sidebar);
+}
+.chat-header {
+  background: var(--canvas);
+  min-height: 100px;
+}
+.workspace-heading h1 {
+  font-size: 17px;
+  font-weight: 650;
+}
+.workspace-heading p {
+  font-size: 11px;
+}
+.header-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.chat-history {
+  background: radial-gradient(ellipse at 70% 0, #8065e908, transparent 65%);
+}
+.chat-input-container {
+  padding-top: 12px;
+}
+.composer {
+  border-radius: 17px;
+  box-shadow: 0 8px 26px var(--shadow-colour);
+}
+.composer:focus-within {
+  border-color: var(--accent-border);
+  box-shadow:
+    0 0 0 3px #8065e91a,
+    0 8px 26px var(--shadow-colour);
+}
+.message.user,
+.message.assistant {
+  border-radius: 16px;
+  box-shadow: 0 3px 12px var(--shadow-colour);
+}
+.message-content {
+  font-size: 14px;
+}
+.button {
+  min-height: 36px;
+  padding: 8px 13px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 9px;
+  white-space: normal;
+}
+.button-primary {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: #fff;
+}
+.button-primary:not(:disabled):hover {
+  box-shadow: 0 4px 14px #795de133;
+  filter: brightness(1.08);
+}
+.button-secondary {
+  background: var(--surface-1);
+}
+/* Deliberately stronger than neutral toolbar/form button selectors. */
+button.button-danger,
+button.button.mcp-remove,
+button.mcp-pair-remove,
+button.chat-delete {
+  background: var(--danger-fill);
+  border: 1px solid var(--danger-border);
+  color: #fff;
+  box-shadow: 0 2px 6px #a7203615;
+}
+button.button-danger:not(:disabled):hover,
+button.button.mcp-remove:not(:disabled):hover,
+button.mcp-pair-remove:not(:disabled):hover,
+button.chat-delete:not(:disabled):hover {
+  background: var(--danger-hover);
+  border-color: var(--danger-border);
+  color: #fff;
+}
+button.button-danger:disabled,
+button.mcp-remove:disabled {
+  opacity: 0.45;
+}
+.button-stop {
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+.chat-dialog,
+.settings-dialog,
+.test-artifact-dialog {
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  box-shadow: var(--panel-shadow);
+  background: var(--surface-1);
+}
+dialog::backdrop {
+  background: #0b102279;
+  backdrop-filter: blur(5px);
+}
+dialog[open] {
+  animation: workbench-enter 0.2s ease-out;
+}
+.settings-header {
+  padding: 22px 26px 18px;
+  background: var(--surface-1);
+}
+.settings-header h2 {
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.3;
+}
+.settings-header p {
+  max-width: 780px;
+  margin-top: 6px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.panel-heading {
+  min-width: 0;
+}
+.settings-footer {
+  padding: 14px 22px;
+  gap: 9px;
+  border-top-color: var(--border);
+  background: var(--surface-0);
+}
+.settings-message {
+  min-height: 0;
+  padding: 0 24px;
+  font-size: 12px;
+}
+.settings-message:empty {
+  display: none;
+}
+.settings-message:not(:empty) {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-top: 1px solid var(--border);
+}
+.studio-body,
+.mcp-body {
+  background: var(--surface-0);
+}
+.studio-list,
+.mcp-servers {
+  background: var(--sidebar);
+  padding: 14px 10px;
+}
+.studio-list-item,
+.mcp-server {
+  border-radius: 11px;
+  margin-bottom: 7px;
+  padding: 12px;
+}
+.studio-list-item:hover,
+.mcp-server:hover {
+  transform: translateX(2px);
+}
+.studio-list-item[aria-current='true'],
+.mcp-server[aria-current='true'] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.studio-detail,
+.mcp-detail {
+  padding: 24px;
+}
+.mcp-toolbar {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mcp-field {
+  gap: 7px;
+}
+.mcp-field > span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.mcp-field small,
+.mcp-help {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.mcp-field input:not([type='checkbox']):not([type='radio']),
+.mcp-field textarea,
+.mcp-field select,
+.settings-dialog .mcp-form input:not([type='checkbox']):not([type='radio']),
+.settings-dialog .mcp-form select,
+.settings-dialog .mcp-form textarea {
+  background: var(--surface-1);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 10px 11px;
+  font-size: 13px;
+}
+.mcp-field textarea {
+  line-height: 1.65;
+}
+.mcp-field :is(input, textarea, select):focus {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+}
+.mcp-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.mcp-advanced,
+.test-extra-checks {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.mcp-advanced > summary,
+.test-extra-checks > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+@keyframes workbench-enter {
+  from {
+    opacity: 0;
+    transform: translateY(7px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (max-width: 760px) {
+  .chat-header {
+    padding: 16px 18px;
+    gap: 12px;
+  }
+  .studio-detail,
+  .mcp-detail {
+    padding: 16px;
+  }
+  .settings-header {
+    padding: 18px;
+  }
+  .settings-header h2 {
+    font-size: 19px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

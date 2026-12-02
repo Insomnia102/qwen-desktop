@@ -1,3 +1,4 @@
+import type { SettingsModelsView, SettingsModelMutation } from '../shared/settings-models'
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
@@ -132,6 +133,169 @@ export class SettingsStore {
     // Patch individual entries to retain comments, credentials and provider-specific options.
     const index=entries.findIndex(e=>e.id===profile.model)
     this.patch(doc,{},[[['modelProviders',provider,index,'name'],request.label.trim()],[['modelProviders',provider,index,'baseUrl'],request.baseUrl||undefined]])
+  }
+  settingsModels(scope: SettingsScope, cwd: string | null): SettingsModelsView {
+    const doc = this.read(this.path(scope, cwd)),
+      models = this.nativeModels(cwd)
+    let name = '',
+      provider = '',
+      baseUrl = ''
+    for (const layer of this.layers(cwd)) {
+      const m = get(layer.document.data, 'model.name'),
+        p = get(layer.document.data, 'security.auth.selectedType'),
+        b = get(layer.document.data, 'model.baseUrl')
+      if (typeof m === 'string') name = m
+      if (typeof p === 'string') provider = p
+      if (typeof b === 'string') baseUrl = b
+    }
+    const selected = models.find(
+      (m) =>
+        m.model === name &&
+        (!provider || m.provider === provider) &&
+        (!baseUrl || m.baseUrl === baseUrl)
+    )
+    return {
+      scope,
+      path: doc.path,
+      revision: doc.revision,
+      models,
+      selectedModelId: selected?.id ?? null,
+      selectedModel: name
+    }
+  }
+  changeSettingsModel(request: SettingsModelMutation, cwd: string | null): SettingsModelsView {
+    if (
+      !object(request) ||
+      !['user', 'project'].includes(request.scope) ||
+      !['save', 'select', 'delete'].includes(request.action)
+    )
+      throw Error('Invalid model settings request')
+    const doc = this.read(this.path(request.scope, cwd))
+    if (doc.revision !== request.revision)
+      throw Error('Настройки изменились вне приложения. Нажмите «Перезагрузить» перед сохранением.')
+    const profiles = this.nativeModels(cwd),
+      profile = profiles.find((p) => p.id === request.id)
+    const paths: [(string | number)[], unknown][] = [],
+      changes: Record<string, unknown> = {}
+    const choose = (model: string, provider: string, baseUrl: string): void => {
+      const system = this.layers(cwd).find((l) => l.name === 'Системная настройка')!.document.data
+      if (
+        get(system, 'model.name') !== undefined ||
+        get(system, 'security.auth.selectedType') !== undefined ||
+        get(system, 'model.baseUrl') !== undefined
+      )
+        throw Error('Модель задана системной политикой')
+      changes['model.name'] = model
+      changes['model.baseUrl'] = baseUrl || undefined
+      changes['security.auth.selectedType'] = provider
+    }
+    if (request.action === 'select') {
+      if (!profile) throw Error('Model no longer exists; reload settings')
+      choose(profile.model, profile.provider, profile.baseUrl)
+    } else {
+      if (request.id !== null && (!profile || profile.source !== request.scope))
+        throw Error('Переключите область настроек, чтобы изменить эту модель')
+      const providers = get(doc.data, 'modelProviders')
+      if (providers !== undefined && !object(providers))
+        throw Error('Invalid modelProviders structure')
+      const group = profile
+        ? profile.id.slice(4, profile.id.length - profile.model.length - 1)
+        : request.action === 'save'
+          ? request.group
+          : ''
+      if (
+        !/^[a-zA-Z0-9_.-]{1,80}$/.test(group) ||
+        ['__proto__', 'constructor', 'prototype'].includes(group)
+      )
+        throw Error('Invalid provider group')
+      const entries = object(providers) ? providers[group] : undefined
+      if (entries !== undefined && !Array.isArray(entries))
+        throw Error('Invalid provider model list')
+      const list = (entries ?? []) as Record<string, unknown>[]
+      const index = profile
+        ? list.findIndex((e) => object(e) && e.id === profile.model)
+        : list.length
+      if (index < 0) throw Error('Model no longer exists; reload settings')
+      if (request.action === 'delete') {
+        if (!profile) throw Error('Unknown model')
+        paths.push([['modelProviders', group, index], undefined])
+        if (
+          get(doc.data, 'model.name') === profile.model &&
+          (!get(doc.data, 'model.baseUrl') || get(doc.data, 'model.baseUrl') === profile.baseUrl)
+        ) {
+          changes['model.name'] = undefined
+          changes['model.baseUrl'] = undefined
+        }
+      } else {
+        if (
+          !['openai', 'anthropic', 'gemini'].includes(request.provider) ||
+          typeof request.model !== 'string' ||
+          !request.model.trim() ||
+          request.model.length > 160 ||
+          /[\x00-\x1f\x7f]/.test(request.model) ||
+          typeof request.label !== 'string' ||
+          !request.label.trim() ||
+          request.label.length > 100 ||
+          typeof request.baseUrl !== 'string' ||
+          request.baseUrl.length > 2000 ||
+          typeof request.envKey !== 'string' ||
+          (request.envKey && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(request.envKey)) ||
+          (request.apiKey !== undefined &&
+            (typeof request.apiKey !== 'string' || request.apiKey.length > 20000)) ||
+          typeof request.useAsDefault !== 'boolean' ||
+          (request.clearApiKey !== undefined && typeof request.clearApiKey !== 'boolean')
+        )
+          throw Error('Invalid model settings')
+        if (request.baseUrl) {
+          const url = new URL(request.baseUrl)
+          if (
+            !['http:', 'https:'].includes(url.protocol) ||
+            url.username ||
+            url.password ||
+            url.search ||
+            url.hash
+          )
+            throw Error('Invalid model endpoint')
+        }
+        const mapping = get(doc.data, 'providerProtocol'),
+          protocol = object(mapping) ? (mapping[group] ?? group) : group
+        if (list.length && protocol !== request.provider)
+          throw Error('Use another provider group for a different protocol')
+        if (list.some((e, i) => i !== index && object(e) && e.id === request.model.trim()))
+          throw Error('Model ID already exists in this provider group')
+        const prefix: (string | number)[] = ['modelProviders', group, index]
+        if (!profile)
+          paths.push([
+            prefix,
+            {
+              id: request.model.trim(),
+              name: request.label.trim(),
+              ...(request.baseUrl ? { baseUrl: request.baseUrl } : {}),
+              ...(request.envKey ? { envKey: request.envKey } : {})
+            }
+          ])
+        else
+          for (const [key, value] of [
+            ['id', request.model.trim()],
+            ['name', request.label.trim()],
+            ['baseUrl', request.baseUrl || undefined],
+            ['envKey', request.envKey || undefined]
+          ] as const)
+            paths.push([[...prefix, key], value])
+        if (request.clearApiKey) paths.push([[...prefix, 'apiKey'], undefined])
+        if (request.apiKey) paths.push([[...prefix, 'apiKey'], request.apiKey])
+        if (group !== request.provider) paths.push([['providerProtocol', group], request.provider])
+        if (
+          request.useAsDefault ||
+          (profile &&
+            get(doc.data, 'model.name') === profile.model &&
+            (!get(doc.data, 'model.baseUrl') || get(doc.data, 'model.baseUrl') === profile.baseUrl))
+        )
+          choose(request.model.trim(), request.provider, request.baseUrl)
+      }
+    }
+    this.patch(doc, changes, paths)
+    return this.settingsModels(request.scope, cwd)
   }
   testRuntimeConfig(cwd:string|null):{settings:Record<string,unknown>;oauthFile?:string}{
     const data:Record<string,unknown>={},auth:Record<string,unknown>={},model:Record<string,unknown>={},providers:Record<string,unknown>={},deny:string[]=[]

@@ -1,3 +1,4 @@
+import type { SettingsModelMutation } from '../shared/settings-models'
 import {t} from '../shared/i18n'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell, clipboard, type IpcMainInvokeEvent } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -420,6 +421,11 @@ export function registerQwenIPC(): void {
     try{return await checkConnection({directory:join(app.getPath('userData'),'connection-checks'),cwd:cwd??undefined,bootstrap:bootstrapPath(),cli:cliPath(),model:runtime.model,authType:runtime.authType,env:runtime.env},abort,query)}finally{if(connectionChecks.get(windowId)===abort)connectionChecks.delete(windowId)}
   },true)
   handle('cancel-connection-test',state=>{connectionChecks.get(state.id)?.abort();return undefined})
+  handle('get-settings-models', (state, scope) => settings().settingsModels(scopeOf(scope), selectedCwd(state)))
+  handle('change-settings-model', (state, request) => {
+    const models = settings().changeSettingsModel(request as SettingsModelMutation, selectedCwd(state))
+    return { models, workspace: view(state) }
+  }, true)
   handle('get-studio',(state,scope)=>studio().view(state.chatId,selectedCwd(state),scopeOf(scope)))
   handle('save-model',(state,request)=>{if((request as ModelSaveRequest)?.id?.startsWith('cli:'))settings().saveNativeModel(request as ModelSaveRequest,selectedCwd(state));else {settings().validateStudioModel(request as ModelSaveRequest,selectedCwd(state));studio().saveModel(request as ModelSaveRequest)};return studio().view(state.chatId,selectedCwd(state))},true)
   handle('delete-model',(state,id,revision)=>{studio().removeModel(textOf(id),textOf(revision));return studio().view(state.chatId,selectedCwd(state))},true)

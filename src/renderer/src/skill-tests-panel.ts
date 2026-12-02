@@ -1,3 +1,6 @@
+import { syncLiveChildren } from './live-dom'
+import { keepView } from './view-state'
+import { absoluteCheckPathKind, checkUsesPath } from '../../shared/check-path'
 // SPDX-License-Identifier: GPL-3.0-only
 import { t, translateMessage } from '../../shared/i18n'
 import type { QwenAPI, Reply } from '../../shared/qwen'
@@ -15,7 +18,12 @@ import type {
 import { el, button, field, input, select, panel, confirmAction } from './panel-kit'
 import { renderMarkdown } from './markdown'
 import { getLanguage } from '../../shared/i18n'
-import { comparisonPairs, resultScore, variantLabel } from '../../shared/lab-results'
+import {
+  comparisonPairs,
+  resultScore,
+  variantLabel,
+  effectiveCaseStatus
+} from '../../shared/lab-results'
 import { dialogueFields, dialogueReport } from './skill-dialogue-ui'
 const value = <T>(r: Reply<T>): T => {
   if (!r.ok) throw Error(r.error)
@@ -24,6 +32,8 @@ const value = <T>(r: Reply<T>): T => {
 const checkNames: Record<TestCheckKind, string> = {
   'file-exists': 'Файл существует',
   'file-absent': 'Файл отсутствует',
+  'directory-exists': 'Папка существует',
+  'directory-absent': 'Папка отсутствует',
   'file-contains': 'Файл содержит текст',
   'file-equals': 'Точное содержимое файла',
   'json-equals': 'Значение в JSON',
@@ -73,14 +83,14 @@ export function openSkillTests(
     importButton = button(t('Импорт JSON')),
     creator = button(t('Создать skill с ИИ')),
     planner = button(t('Составить сценарии с ИИ')),
-    clearHistory = button(t('Очистить историю')),
+    clearHistory = button(t('Очистить историю'), 'button button-danger'),
     clearWorkspaces = button(t('Очистить рабочие папки')),
     list = el('nav', 'studio-list'),
     detail = el('section', 'studio-detail'),
     save = button(t('Сохранить')),
     discard = button(t('Отменить изменения')),
-    run = button(t('Запустить все'), 'button button-primary'),
-    runOne = button(t('Запустить сценарий')),
+    run = button(t('Запустить все')),
+    runOne = button(t('Запустить сценарий'), 'button button-primary'),
     cancel = button(t('Остановить'), 'button button-danger')
   add.id = 'test-suite-add'
   importButton.id = 'test-suite-import'
@@ -92,9 +102,14 @@ export function openSkillTests(
   planner.id = 'test-planner'
   clearHistory.id = 'test-history-clear'
   clearWorkspaces.id = 'test-workspaces-clear'
-  toolbar.append(add, planner, importButton, creator, clearWorkspaces, clearHistory)
+  toolbar.classList.add('lab-toolbar')
+  toolbar.append(add, creator, planner, importButton)
+  const rail = el('aside', 'lab-sidebar'),
+    libraryActions = el('section', 'lab-library-actions')
+  libraryActions.append(el('h3', '', t('История и файлы')), clearWorkspaces, clearHistory)
+  rail.append(list, libraryActions)
   p.header.append(toolbar)
-  p.body.append(list, detail)
+  p.body.append(rail, detail)
   p.footer.prepend(save, discard, runOne, run, cancel)
   discard.id = 'test-suite-discard'
   let view: SkillTestsView = { suites: [], runs: [], activeBatchId: null, permissions: [] },
@@ -102,6 +117,7 @@ export function openSkillTests(
     models: ModelProfile[] = [],
     draft: SkillTestSuiteInput | undefined,
     caseId = '',
+    suiteTab: 'settings' | 'scenarios' = 'scenarios',
     selectedRun = '',
     mode: 'suite' | 'run' | 'creator' | 'planner' = 'suite',
     disposed = false,
@@ -113,7 +129,12 @@ export function openSkillTests(
     unsubscribe: (() => void) | undefined,
     refreshing = false,
     again = false,
-    cleanupRequested = false
+    cleanupRequested = false,
+    renderedRunSignature = ''
+  const lockedControls = new WeakMap<
+    HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement,
+    boolean
+  >()
   const replyDrafts = new Map<string, string>()
   let plannerDraft = {
     skill: '',
@@ -146,9 +167,23 @@ export function openSkillTests(
     save.disabled = discard.disabled = run.disabled = runOne.disabled = active
     cancel.hidden = !executing
     cancel.disabled = !executing
-    detail.querySelectorAll<HTMLFieldSetElement>('[data-test-edit]').forEach((f) => {
-      f.disabled = active
-      f.dataset.readonly = String(active)
+    detail.querySelectorAll<HTMLElement>('[data-test-edit]').forEach((f) => {
+      if (f instanceof HTMLFieldSetElement) f.disabled = active
+      f.dataset.readonly = String(f instanceof HTMLFieldSetElement && active)
+      if (!(f instanceof HTMLFieldSetElement)) {
+        f.querySelectorAll<
+          HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement
+        >('input, select, textarea, button').forEach((node) => {
+          if (node.dataset.labNavigate === 'true') return
+          if (active) {
+            if (!lockedControls.has(node)) lockedControls.set(node, node.disabled)
+            node.disabled = true
+          } else if (lockedControls.has(node)) {
+            node.disabled = lockedControls.get(node)!
+            lockedControls.delete(node)
+          }
+        })
+      }
     })
   }
   // Keep selected values without custom DOM extensions.
@@ -161,7 +196,9 @@ export function openSkillTests(
     return s
   }
   function nav(): void {
-    list.replaceChildren(el('h3', 'test-list-heading', t('Наборы сценариев')))
+    const scroll = list.scrollTop
+    const next = el('nav')
+    next.append(el('h3', 'test-list-heading', t('Наборы сценариев')))
     for (const suite of view.suites) {
       const b = button('', 'studio-list-item')
       b.dataset.suite = suite.id
@@ -171,9 +208,9 @@ export function openSkillTests(
         el('small', '', `${suite.skillName} · ${suite.cases.length}`)
       )
       b.onclick = () => void chooseSuite(suite)
-      list.append(b)
+      next.append(b)
     }
-    list.append(el('h3', 'test-list-heading', t('История запусков')))
+    next.append(el('h3', 'test-list-heading', t('История запусков')))
     for (const batch of view.runs.slice(0, 50)) {
       const b = button('', 'studio-list-item')
       b.dataset.testRun = batch.id
@@ -183,12 +220,14 @@ export function openSkillTests(
         el(
           'small',
           '',
-          `${t(statusNames[batch.status] ?? batch.status)} · ${batch.cases.filter((c) => c.status === 'passed').length}/${batch.cases.length}`
+          `${t(statusNames[batch.status] ?? batch.status)} · ${batch.cases.filter((c) => effectiveCaseStatus(c) === 'passed').length}/${batch.cases.length}`
         )
       )
       b.onclick = () => void showRun(batch.id)
-      list.append(b)
+      next.append(b)
     }
+    syncLiveChildren(list, next, true)
+    list.scrollTop = scroll
   }
   function mark(): void {
     dirty = true
@@ -272,6 +311,7 @@ export function openSkillTests(
         cases: [newCase()]
       }
       caseId = draft.cases[0].id
+      suiteTab = 'settings'
       mode = 'suite'
       generation = 0
       dirty = true
@@ -280,7 +320,7 @@ export function openSkillTests(
       nav()
     })
   }
-  function workspacePath(path: string): HTMLElement {
+  function workspacePath(path: string, label = t('Путь рабочей папки')): HTMLElement {
     const box = el('div', 'lab-workspace-path'),
       text = input(path),
       copy = button(t('Копировать путь'))
@@ -295,9 +335,13 @@ export function openSkillTests(
         .then(() => p.status(t('Путь скопирован')))
         .catch((error) => p.status(error instanceof Error ? error.message : String(error), true))
     box.append(text, copy)
-    return box
+    const location = el('div', 'lab-workspace-location')
+    location.append(el('span', 'lab-path-caption', label), box)
+    return location
   }
   function renderSuite(): void {
+    const restoreView = keepView(detail)
+    detail.removeAttribute('data-rendered-run')
     detail.replaceChildren()
     form = undefined
     if (!draft) {
@@ -316,7 +360,7 @@ export function openSkillTests(
     }
     const current = draft,
       main = el('form', 'mcp-form test-suite-form'),
-      fields = el('fieldset', 'mcp-form-fields')
+      fields = el('div', 'mcp-form-fields')
     fields.dataset.testEdit = 'true'
     main.append(fields)
     detail.append(main)
@@ -325,6 +369,56 @@ export function openSkillTests(
       e.preventDefault()
       void launch()
     }
+    const settingsPane = el('section', 'lab-settings-pane'),
+      scenarioPane = el('section', 'lab-scenario-pane'),
+      viewTabs = el('div', 'lab-view-tabs'),
+      settingsTab = button(t('Настройки набора')),
+      scenariosTab = button(t('Сценарии'))
+    settingsTab.dataset.labNavigate = scenariosTab.dataset.labNavigate = 'true'
+    settingsPane.id = 'lab-suite-settings'
+    scenarioPane.id = 'lab-suite-scenarios'
+    viewTabs.setAttribute('role', 'tablist')
+    viewTabs.setAttribute('aria-label', t('Разделы набора'))
+    const activate = (next: 'settings' | 'scenarios'): void => {
+      suiteTab = next
+      settingsPane.hidden = next !== 'settings'
+      scenarioPane.hidden = next !== 'scenarios'
+      for (const [key, tab] of [
+        ['settings', settingsTab],
+        ['scenarios', scenariosTab]
+      ] as const) {
+        tab.setAttribute('aria-selected', String(next === key))
+        tab.tabIndex = next === key ? 0 : -1
+      }
+    }
+    for (const [key, tab, pane] of [
+      ['settings', settingsTab, settingsPane],
+      ['scenarios', scenariosTab, scenarioPane]
+    ] as const) {
+      tab.id = 'lab-tab-' + key
+      tab.setAttribute('role', 'tab')
+      tab.setAttribute('aria-controls', pane.id)
+      pane.setAttribute('role', 'tabpanel')
+      pane.setAttribute('aria-labelledby', tab.id)
+      tab.onclick = () => activate(key)
+      viewTabs.append(tab)
+    }
+    viewTabs.onkeydown = (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+      e.preventDefault()
+      const next =
+        e.key === 'Home'
+          ? 'settings'
+          : e.key === 'End'
+            ? 'scenarios'
+            : suiteTab === 'settings'
+              ? 'scenarios'
+              : 'settings'
+      activate(next)
+      ;(next === 'settings' ? settingsTab : scenariosTab).focus()
+    }
+    activate(suiteTab)
+    fields.append(settingsPane, scenarioPane)
     const row = el('div', 'test-config-grid'),
       name = input(current.name),
       skillSelect = select(
@@ -414,7 +508,10 @@ export function openSkillTests(
     workspaceButtons.append(chooseWorkspace, resetWorkspace)
     workspace.append(
       el('h4', '', t('Рабочие папки тестов')),
-      workspacePath(current.workspaceRoot ?? view.defaultWorkspaceRoot ?? ''),
+      workspacePath(
+        current.workspaceRoot ?? view.defaultWorkspaceRoot ?? '',
+        t('Родительская папка')
+      ),
       workspaceButtons,
       el(
         'p',
@@ -426,6 +523,35 @@ export function openSkillTests(
           : t('Используется папка Lab по умолчанию. Каждый прогон получает отдельный каталог.')
       )
     )
+    const workspaceExample = el('div', 'lab-workspace-explanation'),
+      parentPath = current.workspaceRoot ?? view.defaultWorkspaceRoot ?? '',
+      separator = parentPath.includes('\\') ? '\\' : '/',
+      structure = [
+        parentPath.replace(/[\\/]+$/, ''),
+        ...(current.workspaceRoot ? ['qwen-desktop-tests'] : []),
+        '<run-id>',
+        '<scenario-id>',
+        'workspace'
+      ].join(separator)
+    workspaceExample.append(
+      el('strong', '', t('Где будет работать агент')),
+      el('code', '', structure),
+      el(
+        'p',
+        '',
+        t(
+          'Это родительская папка, а не текущая директория агента. Каждый прогон и сценарий получают отдельный workspace. ID появятся после запуска.'
+        )
+      ),
+      el(
+        'p',
+        '',
+        t(
+          'Относительные пути в критериях считаются от workspace. Полный фактический путь можно скопировать в отчёте прогона.'
+        )
+      )
+    )
+    workspace.append(workspaceExample)
     const comparison = select([
       ['none', t('Обычный прогон')],
       ['without-skill', t('Со скиллом / без скилла')],
@@ -481,20 +607,30 @@ export function openSkillTests(
         'Явный запуск проверяет выполнение. Автовыбор проверяет, догадается ли модель загрузить skill.'
       )
     )
-    const guide = el('aside', 'lab-guide')
-    guide.append(
-      el('strong', '', t('От задачи — к проверенному сценарию')),
-      el(
-        'p',
-        '',
-        t(
-          '1. Выберите скилл и модели. 2. Опишите диалог и ожидаемый результат. 3. Запустите и проверьте доказательства.'
-        )
+    const guide = el('aside', 'lab-guide'),
+      steps = el('ol', 'lab-steps')
+    for (const [number, title, description, section] of [
+      ['1', 'Настройте набор', 'Скилл, модели и рабочая папка', 'settings'],
+      ['2', 'Опишите сценарий', 'Задача, диалог и критерии', 'scenarios'],
+      ['3', 'Запустите проверку', 'Результат и доказательства', 'run']
+    ] as const) {
+      const item = el('li'),
+        content = section === 'run' ? el('div') : button('', 'lab-step-button')
+      content.append(
+        el('span', 'lab-step-number', number),
+        el('strong', '', t(title)),
+        el('small', '', t(description))
       )
-    )
-    fields.append(guide, row, workspace)
+      if (section !== 'run') content.onclick = () => activate(section)
+      item.append(content)
+      steps.append(item)
+    }
+    guide.append(el('strong', 'lab-guide-title', t('От задачи — к проверенному сценарию')), steps)
+    main.prepend(guide, viewTabs)
+    settingsPane.append(row, workspace)
     const advanced = el('details', 'mcp-advanced'),
       settings = el('div', 'test-config-grid')
+    advanced.dataset.key = 'suite:limits'
     advanced.append(el('summary', '', t('Ограничения и разрешения')), settings)
     const permission = select([
       ['default', t('Спрашивать разрешение')],
@@ -531,8 +667,12 @@ export function openSkillTests(
       current.useMcp = mcp.checked
       mark()
     }
-    field(settings, t('Использовать разрешённые MCP-подключения'), mcp)
-    fields.append(
+    mcp.id = 'test-use-mcp'
+    mcp.setAttribute('role', 'switch')
+    field(settings, t('Использовать разрешённые MCP-подключения'), mcp).classList.add(
+      'lab-switch-row'
+    )
+    settingsPane.append(
       advanced,
       el(
         'p',
@@ -546,6 +686,7 @@ export function openSkillTests(
     for (const scenario of current.cases) {
       const b = button(scenario.name, 'test-case-tab')
       b.dataset.testCase = scenario.id
+      b.dataset.labNavigate = 'true'
       b.setAttribute('aria-selected', String(caseId === scenario.id))
       b.onclick = () => {
         caseId = scenario.id
@@ -564,12 +705,12 @@ export function openSkillTests(
       renderSuite()
     }
     cases.append(addCase)
-    main.prepend(cases)
+    scenarioPane.append(cases)
     const scenario = current.cases.find((c) => c.id === caseId) ?? current.cases[0]
     caseId = scenario.id
     const caseName = input(scenario.name),
       prompt = el('textarea'),
-      remove = button(t('Удалить сценарий'), 'button mcp-remove')
+      remove = button(t('Удалить сценарий'), 'button button-danger')
     caseName.id = 'test-case-name'
     caseName.required = true
     caseName.oninput = () => {
@@ -585,24 +726,40 @@ export function openSkillTests(
       scenario.prompt = prompt.value
       mark()
     }
-    field(fields, t('Название сценария'), caseName)
-    field(fields, t('Запрос'), prompt)
+    const scenarioHeading = el('div', 'lab-section-heading')
+    remove.id = 'test-case-remove'
+    scenarioHeading.append(el('h3', '', t('Текущий сценарий')), remove)
+    scenarioPane.prepend(scenarioHeading)
+    field(scenarioPane, t('Название сценария'), caseName)
+    field(
+      scenarioPane,
+      t('Запрос'),
+      prompt,
+      t(
+        'Укажите, куда сохранить результат: относительно текущей рабочей папки или по полному пути. Критерии не меняют запрос автоматически.'
+      )
+    )
     remove.disabled = current.cases.length === 1
-    remove.onclick = () => {
-      current.cases = current.cases.filter((c) => c !== scenario)
-      caseId = current.cases[0].id
-      mark()
-      renderSuite()
-    }
-    fields.append(remove)
-    dialogueFields(fields, scenario, mark, renderSuite)
+    if (remove.disabled) remove.title = t('В наборе должен остаться хотя бы один сценарий')
+    remove.onclick = () =>
+      confirmAction(
+        t('Удалить сценарий?'),
+        t('Запрос и критерии этого сценария будут удалены. Сохранённые отчёты останутся.'),
+        async () => {
+          current.cases = current.cases.filter((c) => c !== scenario)
+          caseId = current.cases[0].id
+          mark()
+          renderSuite()
+        }
+      )
+    dialogueFields(scenarioPane, scenario, mark, renderSuite)
     const fixtures = el('section', 'test-fixtures')
     fixtures.append(el('h4', '', t('Входные файлы')))
     for (const file of scenario.files) {
       const card = el('div', 'test-fixture'),
         path = input(file.path, 'input/data.json'),
         content = el('textarea'),
-        drop = button(t('Убрать'))
+        drop = button(t('Убрать'), 'button button-danger')
       path.required = true
       path.setAttribute('aria-label', t('Путь входного файла'))
       path.oninput = () => {
@@ -632,13 +789,22 @@ export function openSkillTests(
       renderSuite()
     }
     fixtures.append(addFile)
-    if (!scenario.dialogue) fields.append(fixtures)
+    if (!scenario.dialogue) scenarioPane.append(fixtures)
     const checks = el('section', 'test-checks')
-    checks.append(el('h4', '', t('Критерии успеха')))
+    checks.append(
+      el('h4', '', t('Критерии успеха')),
+      el(
+        'p',
+        'mcp-help',
+        t(
+          'Проверки читают указанный путь после выполнения. Существовавший ранее файл тоже может пройти проверку существования. Внешние файлы не перемещаются и не удаляются очисткой Lab.'
+        )
+      )
+    )
     for (const check of scenario.checks) {
       const card = el('div', 'test-check'),
         kind = select(Object.entries(checkNames).map(([k, v]) => [k, t(v)] as const)),
-        drop = button('×')
+        drop = button('×', 'button button-danger lab-check-remove')
       drop.setAttribute('aria-label', t('Удалить проверку'))
       kind.value = check.kind
       kind.onchange = () => {
@@ -649,20 +815,35 @@ export function openSkillTests(
         renderSuite()
       }
       card.append(kind)
-      if (
-        check.kind.startsWith('file-') ||
-        check.kind === 'json-equals' ||
-        check.kind === 'skill-valid' ||
-        check.kind === 'test-suite-valid'
-      ) {
+      if (checkUsesPath(check.kind)) {
         const path = input(check.path ?? '', 'output/report.json')
         path.required = true
-        path.setAttribute('aria-label', t('Проверяемый файл'))
+        path.setAttribute(
+          'aria-label',
+          t(check.kind.startsWith('directory-') ? 'Проверяемая папка' : 'Проверяемый файл')
+        )
         path.oninput = () => {
           check.path = path.value
           mark()
         }
-        card.append(path)
+        path.maxLength = 8192
+        path.classList.add('lab-check-path-input')
+        path.placeholder = t('Например: output/report.json или полный путь')
+        const pathHelp = el('small', 'lab-check-path-help')
+        const describe = (): void => {
+          const absolute = Boolean(absoluteCheckPathKind(path.value))
+          pathHelp.textContent = absolute
+            ? t(
+                'Абсолютный путь: проверяется указанный адрес. Запрос должен объяснять агенту, куда сохранить результат.'
+              )
+            : t(
+                'Относительный путь: отсчитывается от workspace этого сценария. Например: output/report.json'
+              )
+          pathHelp.dataset.pathKind = absolute ? 'absolute' : 'relative'
+        }
+        path.addEventListener('input', describe)
+        describe()
+        card.append(path, pathHelp)
       }
       if (check.kind === 'json-equals') {
         const pointer = input(check.pointer ?? '', '/summary/status')
@@ -731,16 +912,17 @@ export function openSkillTests(
     checks.append(addCheck)
     if (scenario.dialogue) {
       const extra = el('details', 'test-extra-checks')
+      extra.dataset.key = scenario.id + ':extras'
       extra.append(
         el('summary', '', t('Дополнительно: входные файлы и точные проверки')),
         fixtures,
         checks
       )
-      fields.append(extra)
-    } else fields.append(checks)
+      scenarioPane.append(extra)
+    } else scenarioPane.append(checks)
     const actions = el('div', 'mcp-form-actions'),
       exportButton = button(t('Экспорт сценариев')),
-      removeSuite = button(t('Удалить набор'), 'button mcp-remove')
+      removeSuite = button(t('Удалить набор'), 'button button-danger')
     exportButton.disabled = !current.id
     exportButton.onclick = () =>
       void flush()
@@ -762,8 +944,11 @@ export function openSkillTests(
         }
       )
     actions.append(exportButton, removeSuite)
-    fields.append(actions)
+    const settingsHeading = el('div', 'lab-section-heading')
+    settingsHeading.append(el('h3', '', t('Настройки набора')), actions)
+    settingsPane.prepend(settingsHeading)
     controls()
+    restoreView()
   }
   async function launch(only = false): Promise<void> {
     if (!draft || view.activeBatchId) return
@@ -782,22 +967,25 @@ export function openSkillTests(
     )
   }
   function renderRun(batch: SkillTestBatch): void {
-    const scroll = detail.scrollTop,
-      focused = detail.querySelector<HTMLTextAreaElement>('textarea[data-dialogue-input]:focus'),
-      focusId = focused?.id,
-      selection = focused ? [focused.selectionStart, focused.selectionEnd] : undefined
-    const disclosure = new Map(
-      Array.from(detail.querySelectorAll<HTMLDetailsElement>('details[data-key]')).map((d) => [
-        d.dataset.key!,
-        d.open
-      ])
-    )
+    const signature = JSON.stringify([
+      batch,
+      view.inputs,
+      view.permissions,
+      view.cleaning,
+      cleanupRequested
+    ])
+    if (detail.dataset.renderedRun === batch.id && renderedRunSignature === signature) {
+      controls()
+      return
+    }
+    const sameRun = detail.dataset.renderedRun === batch.id
+    const restoreView = keepView(detail, sameRun)
+    const next = el('section')
     const open = new Set(
       Array.from(detail.querySelectorAll<HTMLDetailsElement>('details[open]')).map(
         (n) => n.dataset.key ?? ''
       )
     )
-    detail.replaceChildren()
     form = undefined
     const heading = el('div', 'test-run-heading'),
       exportButton = button(t('HTML-отчёт')),
@@ -838,17 +1026,18 @@ export function openSkillTests(
       edit.onclick = () => void chooseSuite(saved)
       heading.append(edit)
     }
-    detail.append(
+    next.append(
       heading,
       el(
         'p',
         'mcp-help',
-        `${batch.modelLabel} · ${t(statusNames[batch.status] ?? batch.status)} · ${batch.cases.filter((c) => c.status === 'passed').length}/${batch.cases.length}`
+        `${batch.modelLabel} · ${t(statusNames[batch.status] ?? batch.status)} · ${batch.cases.filter((c) => effectiveCaseStatus(c) === 'passed').length}/${batch.cases.length}`
       )
     )
-    if (batch.workspaceDirectory) detail.append(workspacePath(batch.workspaceDirectory))
+    if (batch.workspaceDirectory)
+      next.append(workspacePath(batch.workspaceDirectory, t('Каталог прогона')))
     if (batch.workspacesClearedAt)
-      detail.append(
+      next.append(
         el(
           'p',
           'lab-workspace-notice',
@@ -879,7 +1068,7 @@ export function openSkillTests(
           for (const text of [
             pair.name,
             variantLabel(batch, r),
-            t(statusNames[r.status] ?? r.status),
+            t(statusNames[effectiveCaseStatus(r)] ?? effectiveCaseStatus(r)),
             resultScore(r),
             r.durationMs === undefined ? '—' : (r.durationMs / 1000).toFixed(1) + ' s',
             r.tokens === undefined ? '—' : String(r.tokens)
@@ -890,15 +1079,16 @@ export function openSkillTests(
       const scroll = el('div', 'lab-table-scroll')
       scroll.append(table)
       comparison.append(scroll)
-      detail.append(comparison)
+      next.append(comparison)
     }
     if (batch.reviewerModelLabel)
-      detail.append(
+      next.append(
         el('p', 'lab-source-note', t('Модель проверяющего') + ': ' + batch.reviewerModelLabel)
       )
     for (const permission of view.permissions.filter((p) => p.batchId === batch.id)) {
       const card = el('section', 'test-permission')
       card.dataset.permission = permission.id
+      card.dataset.liveKey = 'permission:' + permission.id
       card.append(
         el('strong', '', t('Требуется разрешение') + ': ' + permission.tool),
         el('pre', '', permission.details)
@@ -919,13 +1109,13 @@ export function openSkillTests(
             .catch((error) => p.status(String(error), true))
         card.append(b)
       }
-      detail.append(card)
+      next.append(card)
     }
     if (
       !batch.workspacesClearedAt &&
       batch.purpose === 'creator' &&
       batch.status === 'done' &&
-      batch.cases.every((c) => c.status === 'passed')
+      batch.cases.every((c) => effectiveCaseStatus(c) === 'passed')
     ) {
       const install = button(t('Установить созданный skill'), 'button button-primary')
       install.id = 'creator-install'
@@ -964,7 +1154,7 @@ export function openSkillTests(
             detail.append(importGenerated)
           }
         )
-      detail.append(install)
+      next.append(install)
     }
     const completed = batch.cases.filter((c) => !['queued', 'running'].includes(c.status)).length
     const progress = el('section', 'lab-run-progress')
@@ -976,23 +1166,41 @@ export function openSkillTests(
       el('strong', '', t('Сценарии') + ': ' + completed + ' / ' + batch.cases.length),
       meter
     )
-    detail.append(progress)
+    next.append(progress)
     for (const c of batch.cases) {
       const section = el('details', 'test-case-result')
       section.dataset.key = c.id
-      section.dataset.status = c.status
+      section.dataset.status = effectiveCaseStatus(c)
+      section.dataset.viewAnchor = c.id
       section.open = open.has(c.id) || batch.cases.length === 1
       const summary = el('summary')
+      summary.dataset.viewAnchor = c.id + ':heading'
       summary.append(
         el('strong', '', c.name + (c.variant ? ' · ' + variantLabel(batch, c) : '')),
         el(
           'span',
           '',
-          t(statusNames[c.status] ?? c.status) +
+          t(statusNames[effectiveCaseStatus(c)] ?? effectiveCaseStatus(c)) +
             (c.durationMs !== undefined ? ' · ' + (c.durationMs / 1000).toFixed(1) + ' s' : '')
         )
       )
       section.append(summary)
+      if (c.manualReview) {
+        const verdict = el('section', 'lab-final-verdict')
+        verdict.dataset.verdict = c.manualReview.verdict
+        verdict.setAttribute('role', 'status')
+        verdict.append(
+          el(
+            'strong',
+            '',
+            t(c.manualReview.verdict === 'passed' ? '✓ Принято вручную' : '✕ Отклонено вручную')
+          ),
+          el('p', '', t('Автоматическая оценка') + ': ' + t(statusNames[c.status] ?? c.status)),
+          el('time', '', new Date(c.manualReview.at).toLocaleString())
+        )
+        if (c.manualReview.comment) verdict.append(el('p', '', c.manualReview.comment))
+        section.append(verdict)
+      }
       const scenario = batch.suiteSnapshot?.cases.find((s) => s.id === (c.scenarioId ?? c.id))
       if (scenario) {
         const spec = el('details', 'lab-scenario-snapshot')
@@ -1035,6 +1243,7 @@ export function openSkillTests(
       for (const check of c.checks) {
         const row = el('div', 'test-check-result')
         row.dataset.passed = String(check.passed)
+        row.dataset.viewAnchor = c.id + ':check:' + c.checks.indexOf(check)
         row.append(
           el(
             'strong',
@@ -1044,7 +1253,12 @@ export function openSkillTests(
               ': ' +
               (check.check.path ?? '')
           ),
-          el('pre', '', check.detail)
+          el(
+            'pre',
+            '',
+            (check.resolvedPath ? t('Путь проверки') + ': ' + check.resolvedPath + '\n' : '') +
+              check.detail
+          )
         )
         section.append(row)
       }
@@ -1080,7 +1294,12 @@ export function openSkillTests(
           ['passed', 'Всё хорошо'],
           ['failed', 'Есть проблема']
         ] as const) {
-          const b = button(t(label))
+          const b = button(
+            t(label),
+            verdict === 'passed' ? 'button button-primary' : 'button button-danger'
+          )
+          b.setAttribute('aria-pressed', String(c.manualReview?.verdict === verdict))
+          b.dataset.manualVerdict = verdict
           b.onclick = () =>
             void api
               .reviewSkillTestRun(batch.id, c.id, verdict, comment.value)
@@ -1093,7 +1312,11 @@ export function openSkillTests(
           review.append(b)
         }
         review.append(
-          el('p', 'mcp-help', t('Ручной вердикт сохраняется отдельно от автоматической оценки.'))
+          el(
+            'p',
+            'mcp-help',
+            t('Ручной вердикт определяет итог. Автоматическая оценка и доказательства сохраняются.')
+          )
         )
         section.append(review)
       }
@@ -1105,10 +1328,12 @@ export function openSkillTests(
         el('pre', '', c.trace.map((e) => `[${e.type}] ${e.name ?? ''}\n${e.text}`).join('\n\n'))
       )
       section.append(trace)
-      if (c.workspaceDirectory) section.append(workspacePath(c.workspaceDirectory))
+      if (c.workspaceDirectory)
+        section.append(workspacePath(c.workspaceDirectory, t('Рабочая папка сценария (cwd)')))
       const files = el('div', 'test-artifacts')
       for (const path of c.artifacts) {
         const b = button(path, 'test-artifact')
+        b.dataset.liveKey = c.id + ':artifact:' + path
         b.disabled =
           Boolean(batch.workspacesClearedAt) || Boolean(view.cleaning) || cleanupRequested
         if (batch.workspacesClearedAt) b.title = t('Рабочие файлы прогона очищены.')
@@ -1143,18 +1368,13 @@ export function openSkillTests(
           .catch((error) => p.status(error instanceof Error ? error.message : String(error), true))
       files.append(reveal)
       section.append(files)
-      detail.append(section)
+      next.append(section)
     }
-    for (const d of Array.from(detail.querySelectorAll<HTMLDetailsElement>('details[data-key]')))
-      if (disclosure.has(d.dataset.key!)) d.open = disclosure.get(d.dataset.key!)!
-    detail.scrollTop = scroll
-    if (focusId) {
-      const n = document.getElementById(focusId) as HTMLTextAreaElement | null
-      if (n) {
-        n.focus({ preventScroll: true })
-        if (selection) n.setSelectionRange(selection[0], selection[1])
-      }
-    }
+    if (sameRun) syncLiveChildren(detail, next)
+    else detail.replaceChildren(...Array.from(next.childNodes))
+    detail.dataset.renderedRun = batch.id
+    renderedRunSignature = signature
+    restoreView()
     controls()
   }
   async function showRun(id: string): Promise<void> {
@@ -1170,6 +1390,7 @@ export function openSkillTests(
   }
   function renderPlanner(): void {
     mode = 'planner'
+    detail.removeAttribute('data-rendered-run')
     detail.replaceChildren()
     form = undefined
     const main = el('form', 'mcp-form'),
@@ -1264,6 +1485,7 @@ export function openSkillTests(
   }
   function renderCreator(): void {
     mode = 'creator'
+    detail.removeAttribute('data-rendered-run')
     detail.replaceChildren()
     form = undefined
     const main = el('form', 'mcp-form'),
@@ -1365,7 +1587,11 @@ export function openSkillTests(
         renderSuite()
         nav()
       }
-      if (mode === 'run' && selectedRun) renderRun(value(await api.getSkillTestRun(selectedRun)))
+      if (mode === 'run' && selectedRun) {
+        const requestedRun = selectedRun
+        const result = value(await api.getSkillTestRun(requestedRun))
+        if (!disposed && mode === 'run' && selectedRun === requestedRun) renderRun(result)
+      }
     } catch (error) {
       if (!disposed) p.status(error instanceof Error ? error.message : String(error), true)
     } finally {

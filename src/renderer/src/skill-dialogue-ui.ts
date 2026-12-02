@@ -158,6 +158,7 @@ export function dialogueReport(
   for (const m of result.dialogue) {
     const bubble = el('article', 'test-dialogue-message')
     bubble.dataset.role = m.role
+    bubble.dataset.viewAnchor = result.id + ':message:' + m.id
     const label =
       m.role === 'assistant'
         ? t('Проверяемый агент')
@@ -187,6 +188,7 @@ export function dialogueReport(
       text = el('textarea'),
       send = button(t('Ответить'), 'button button-primary'),
       finish = button(t('Завершить и оценить'))
+    form.dataset.liveKey = result.id + ':reply:' + pending.id
     text.id = 'lab-reply-' + pending.id
     text.dataset.dialogueInput = pending.id
     text.value = drafts.get(pending.id) ?? pending.suggestion ?? ''
@@ -225,29 +227,35 @@ export function dialogueReport(
       const suggest = button(t('Предложить ответ с ИИ'))
       suggest.id = 'test-dialogue-suggest'
       suggest.disabled = Boolean(pending.suggesting)
-      suggest.onclick = () => {
-        const before = text.value
-        suggest.disabled = true
+      suggest.onclick = (event) => {
+        const liveButton = event.currentTarget as HTMLButtonElement
+        const liveText = liveButton.closest('form')!.querySelector('textarea')!
+        const before = liveText.value
+        liveButton.disabled = true
         void api
           .suggestSkillTestReply(pending.id)
           .then((r) => {
             if (!r.ok) throw Error(r.error)
             if ((drafts.get(pending.id) ?? '') === before) {
               drafts.set(pending.id, r.value)
-              text.value = r.value
+              liveText.value = r.value
             }
           })
           .catch((e) => error(String(e)))
-          .finally(() => (suggest.disabled = false))
+          .finally(() => (liveButton.disabled = false))
       }
       form.append(suggest)
       if (pending.suggestion) {
         const suggestion = el('details', 'lab-ai-suggestion'),
           insert = button(t('Подставить ответ ИИ'))
         suggestion.append(el('summary', '', t('Предложение ИИ')), el('p', '', pending.suggestion))
-        insert.onclick = () => {
-          drafts.set(pending.id, pending.suggestion!)
-          text.value = pending.suggestion!
+        insert.onclick = (event) => {
+          const liveButton = event.currentTarget as HTMLButtonElement
+          const liveText = liveButton.closest('form')!.querySelector('textarea')!
+          const suggestionText =
+            liveButton.closest('details')!.querySelector('p')!.textContent ?? ''
+          drafts.set(pending.id, suggestionText)
+          liveText.value = suggestionText
         }
         suggestion.append(insert)
         form.append(suggestion)
@@ -292,10 +300,12 @@ export function dialogueReport(
             : t('Доказательство недоступно'),
           'test-evidence-link'
         )
-        b.onclick = () => {
-          const target = Array.from(parent.querySelectorAll<HTMLElement>('[data-evidence]')).find(
-            (n) => n.dataset.evidence === id
-          )
+        b.onclick = (event) => {
+          const liveSection =
+            (event.currentTarget as HTMLElement).closest('.test-case-result') ?? parent
+          const target = Array.from(
+            liveSection.querySelectorAll<HTMLElement>('[data-evidence]')
+          ).find((n) => n.dataset.evidence === id)
           if (target) {
             let details: HTMLElement | null = target
             while (details) {

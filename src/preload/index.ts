@@ -3,6 +3,8 @@ import { electronAPI } from '@electron-toolkit/preload'
 import type { QwenAPI, QwenEvent } from '../shared/qwen'
 
 const api: QwenAPI = {
+  getSettingsModels: scope => ipcRenderer.invoke('qwen:get-settings-models', scope),
+  changeSettingsModel: request => ipcRenderer.invoke('qwen:change-settings-model', request),
   planSkillTests:request=>ipcRenderer.invoke('qwen:plan-skill-tests',request),
   replySkillTest:(id,text)=>ipcRenderer.invoke('qwen:reply-skill-test',id,text),
   suggestSkillTestReply:id=>ipcRenderer.invoke('qwen:suggest-skill-test-reply',id),

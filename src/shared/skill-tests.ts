@@ -2,6 +2,8 @@
 export type TestCheckKind =
   | 'file-exists'
   | 'file-absent'
+  | 'directory-exists'
+  | 'directory-absent'
   | 'file-contains'
   | 'file-equals'
   | 'json-equals'
@@ -56,6 +58,7 @@ export type SkillTestSuiteInput = Omit<
 export type TestCaseStatus =
   'queued' | 'running' | 'passed' | 'failed' | 'error' | 'cancelled' | 'interrupted' | 'review'
 export interface TestCheckResult {
+  resolvedPath?: string
   check: TestCheck
   passed: boolean
   detail: string

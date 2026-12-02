@@ -51,3 +51,9 @@ export function resultScore(result: SkillTestCaseResult): string {
     checks.filter((c) => c.passed).length + assessments.filter((a) => a.status === 'passed').length
   return passed + '/' + (checks.length + assessments.length)
 }
+
+/** Human acceptance determines the displayed final verdict; automatic evidence is retained. */
+export function effectiveCaseStatus(result: SkillTestCaseResult): SkillTestCaseResult['status'] {
+  if (result.status === 'running' || result.status === 'queued') return result.status
+  return result.manualReview?.verdict ?? result.status
+}
