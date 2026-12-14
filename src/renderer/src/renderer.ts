@@ -3,12 +3,15 @@ import {localizedApi,bindText,bindAttribute,localizeShell} from './interface-lan
 import {t,msg,translateMessage,dateLocale} from '../../shared/i18n'
 import type { PermissionDecision, QwenAPI, QwenEvent, Reply, WorkspaceIndex, WorkspaceView } from '../../shared/qwen'
 import { renderMarkdown } from './markdown'
+import { activityParticles } from './activity-particles'
 import { APPROVAL_MODES, MODE_INFO, type ApprovalMode } from '../../shared/settings'
 import { openSettings } from './settings-panel'
+import type { CliModelDraft } from './settings-models-panel'
 import { openCoreTools } from './core-tools-panel'
 import { openMcp } from './mcp-panel'
 import { initTheme } from './theme'
 import { openSkills } from './skills-panel'
+import { openWorkflows } from './workflows-panel'
 import {openSkillTests} from './skill-tests-panel'
 import { openModels, openSystemPrompt } from './studio-panels'
 import { initSlashMenu } from './slash-menu'
@@ -82,6 +85,19 @@ function init(): void {
   const promptIcon=document.createElement('span');promptIcon.className='nav-icon';promptIcon.textContent='≋'
   const promptLabel=document.createElement('span');promptLabel.className='nav-label';bindText(promptLabel,'Системный промпт');promptButton.append(promptIcon,promptLabel);skillsButton.after(promptButton)
   const testerButton=document.createElement('button');testerButton.type='button';testerButton.id='open-skill-tests';testerButton.className='nav-item';const testerIcon=document.createElement('span');testerIcon.className='nav-icon';testerIcon.textContent='▷';const testerLabel=document.createElement('span');testerLabel.className='nav-label';bindText(testerLabel,()=>skillTestsRunning?t('Skills Lab · выполняется'):t('Skills Lab'));testerButton.append(testerIcon,testerLabel);skillsButton.after(testerButton)
+  const workflowsButton = document.createElement('button')
+  workflowsButton.type = 'button'
+  workflowsButton.className = 'nav-item'
+  workflowsButton.id = 'open-workflows'
+  const workflowsIcon = document.createElement('span')
+  workflowsIcon.className = 'nav-icon'
+  workflowsIcon.textContent = '◇'
+  workflowsIcon.setAttribute('aria-hidden', 'true')
+  const workflowsLabel = document.createElement('span')
+  workflowsLabel.className = 'nav-label'
+  workflowsLabel.textContent = 'Workflows'
+  workflowsButton.append(workflowsIcon, workflowsLabel)
+  promptButton.after(workflowsButton)
   const modelControl=document.createElement('label');modelControl.className='composer-mode composer-model';modelControl.append(bindText(document.createTextNode(''),'Модель'))
   const modelSelect=document.createElement('select');modelSelect.id='model-profile';bindAttribute(modelSelect,'aria-label','Модель диалога');modelControl.append(modelSelect)
   const modelsButton=document.createElement('button');modelsButton.type='button';modelsButton.className='model-manage';modelsButton.id='open-models';modelsButton.textContent='＋';bindAttribute(modelsButton,'title','Добавить или изменить модель');bindAttribute(modelsButton,'aria-label','Управление моделями');modelControl.append(modelsButton)
@@ -90,7 +106,23 @@ function init(): void {
   let selectedModelId:string|null=null
   let slashMenu:ReturnType<typeof initSlashMenu>|undefined
   const navigation = document.querySelector('.nav-menu')
-  navigation?.append(coreToolsButton, settingsButton)
+  if (navigation) {
+    const buildGroup = (name: string, controls: HTMLButtonElement[]): HTMLElement => {
+      const group = document.createElement('section')
+      group.className = 'nav-section'
+      const title = document.createElement('h2')
+      title.className = 'nav-section-title'
+      title.id = 'nav-heading-' + controls[0].id
+      bindText(title, name)
+      group.setAttribute('aria-labelledby', title.id)
+      group.append(title, ...controls)
+      return group
+    }
+    navigation.append(
+      buildGroup('Автоматизация', [workflowsButton, skillsButton, testerButton]),
+      buildGroup('Конфигурация', [mcpButton, promptButton, coreToolsButton, settingsButton])
+    )
+  }
   let workspace: WorkspaceIndex = { version: 1, workdirs: [], chats: [], activeChatId: null }
   let activeChatId: string | null = null
   let hasReadableChat = false
@@ -112,7 +144,7 @@ function init(): void {
   const toolRows = new Map<string, { element: HTMLDetailsElement; title: HTMLElement; status: HTMLElement; params: HTMLElement; output: HTMLElement; name: string; running: boolean }>()
   const thinkingRows = new Map<string, { element: HTMLDetailsElement; body: HTMLElement; state: HTMLElement; running: boolean }>()
   const permissions = new Map<string, { element: HTMLElement; result: HTMLElement; buttons: HTMLButtonElement[] }>()
-  let activity: { element: HTMLDetailsElement; title: HTMLElement; badge: HTMLElement; items: HTMLElement; placeholder: HTMLElement; note: HTMLElement; finalId?: string } | undefined
+  let activity: { element: HTMLDetailsElement; title: HTMLElement; badge: HTMLElement; items: HTMLElement; placeholder: HTMLElement; note: HTMLElement; phase: 'awaiting' | 'reasoning' | 'reply' | 'tool'; finalId?: string } | undefined
   let legacyFinalCandidate: string | undefined
   let legacySuccessfulTurn = false
   let hadError = false
@@ -183,7 +215,7 @@ function init(): void {
     const badge = document.createElement('span')
     badge.className = 'activity-badge'
     badge.textContent = t('Выполняется')
-    summary.append(title, badge)
+    summary.append(title, activityParticles(), badge)
     const items = document.createElement('div')
     items.className = 'activity-items'
     const placeholder = document.createElement('p')
@@ -194,7 +226,7 @@ function init(): void {
     note.hidden = true
     element.append(summary, placeholder, items, note)
     messages.append(element)
-    activity = { element, title, badge, items, placeholder, note }
+    activity = { element, title, badge, items, placeholder, note, phase: 'awaiting' }
     emptyState()
   }
   function activityChanged(): void {
@@ -225,6 +257,7 @@ function init(): void {
         item.element.dataset.state = 'closed'
       }
     }
+    delete activity.element.dataset.particles
     activity.element.dataset.state = cancelled ? 'stopped' : hadError ? 'error' : 'done'
     activity.badge.textContent = cancelled ? t('Остановлено') : hadError ? t('Есть ошибки') : t('Завершено')
     activity.placeholder.hidden = true
@@ -259,6 +292,7 @@ function init(): void {
     item.body.textContent = event.text.replace(/^\s*\n/, '').trimEnd()
     if (follow) item.body.scrollTop = item.body.scrollHeight
     item.running = event.state === 'streaming'
+    activity.phase = item.running ? 'reasoning' : 'awaiting'
     item.state.textContent = item.running ? t('В процессе') : t('Завершено')
     activityChanged()
   }
@@ -305,6 +339,7 @@ function init(): void {
     item.title.textContent = describeTool(event.name, event.input)
     item.title.title = event.name
     item.running = event.state === 'running'
+    activity.phase = item.running ? 'tool' : 'awaiting'
     item.element.dataset.state = event.state
     item.status.textContent = { running: t('Выполняется'), done: t('Завершено'), error: t('Ошибка') }[event.state]
     if (event.input !== undefined) {
@@ -340,6 +375,7 @@ function init(): void {
     mcpButton.disabled = !ready || busy
     skillsButton.disabled = !ready || busy
     testerButton.disabled = !ready || action!==null || requestId!==null
+    workflowsButton.disabled = !ready || Boolean(action || requestId)
     promptButton.disabled = !ready || busy
     modelsButton.disabled = !ready || busy
     modelSelect.disabled = !ready || !activeChatId || busy
@@ -365,7 +401,16 @@ function init(): void {
     if (booting) { text = t('Загрузка рабочих папок и диалогов…'); state = 'running' }
     else if (storageFailed) { text = t('Ошибка сохранения истории'); state = 'error' }
     status.textContent = allowAll && ready && workdir ? msg`${text} · Всё разрешено в этом диалоге` : text
+    if (activity) {
+      const idleModel = !restoring && !stopping && !hadError && requestId && !permissions.size &&
+        activity.element.dataset.state === 'running' &&
+        (activity.phase === 'awaiting' || activity.phase === 'reasoning') &&
+        ![...toolRows.values()].some(item => item.running)
+      activity.element.dataset.particles = idleModel ? activity.phase : 'off'
+    }
     dot.dataset.state = state
+    form.dataset.state = state
+    testerButton.dataset.running = String(skillTestsRunning)
     document.querySelectorAll<HTMLButtonElement|HTMLSelectElement>('#ui-language,#open-connection-setup').forEach(el=>{el.disabled=!ready||busy})
     tree.querySelectorAll('button').forEach(button => { button.disabled = !ready || busy })
     tree.querySelectorAll<HTMLDetailsElement>('.chat-menu').forEach(menu => { menu.inert = !ready || busy })
@@ -595,9 +640,28 @@ function init(): void {
   }
   window.addEventListener('focus',()=>{if(ready&&!requestId&&!action)void refreshStudio()})
   const closeStudio=():void=>{action=null;update();void refreshStudio();if(!input.disabled)input.focus()}
-  modelsButton.addEventListener('click',()=>{if(!ready||requestId||action)return;action='settings';update();openModels(api,Boolean(activeChatId),()=>{void refreshStudio()},closeStudio)})
+  function settingsDialog(draft?: CliModelDraft): void {
+    action = 'settings'; update()
+    openSettings(api, Boolean(workdir), value => {
+      applyMode(value)
+      void refreshStudio()
+      for (const warning of value.warnings) notice(translateMessage(warning), 'warning')
+    }, closeStudio, draft, Boolean(activeChatId))
+  }
+  modelsButton.addEventListener('click', () => {
+    if (!ready || requestId || action) return
+    action = 'settings'; update()
+    openModels(api, Boolean(activeChatId), () => { void refreshStudio() }, closeStudio,
+      (draft) => settingsDialog(draft ?? 'new'))
+  })
   promptButton.addEventListener('click',()=>{if(!ready||requestId||action)return;action='settings';update();openSystemPrompt(api,Boolean(workdir),closeStudio)})
   testerButton.addEventListener('click',()=>{if(!ready||requestId||action)return;action='settings';update();openSkillTests(api,Boolean(workdir),closeStudio)})
+  workflowsButton.addEventListener('click', () => {
+    if (!ready || requestId || action) return
+    action = 'settings'
+    update()
+    openWorkflows(api, closeStudio)
+  })
   skillsButton.addEventListener('click',()=>{if(!ready||requestId||action)return;action='settings';update();openSkills(api,Boolean(workdir),name=>{input.value=`/${name} `;resizeInput();update();input.focus()},closeStudio)})
   modelSelect.addEventListener('change',async()=>{
     if(!ready||requestId||action||!activeChatId)return
@@ -626,11 +690,7 @@ function init(): void {
   })
   settingsButton.addEventListener('click', () => {
     if (!ready || action || requestId) return
-    action = 'settings'; update()
-    openSettings(api, Boolean(workdir), value => {
-      applyMode(value)
-      for (const warning of value.warnings) notice(translateMessage(warning), 'warning')
-    }, () => { action = null; update(); if (!input.disabled) input.focus() })
+    settingsDialog()
   })
   coreToolsButton.addEventListener('click', () => {
     if (!ready || action || requestId) return
@@ -793,6 +853,7 @@ function init(): void {
     switch (event.type) {
       case 'text': {
         if (!event.text.trim()) break
+        if (activity) activity.phase = 'reply'
         let content = outputs.get(event.messageId)
         if (!content) {
           content = row('assistant', '', 'Qwen', activity?.items ?? messages).content
@@ -811,7 +872,9 @@ function init(): void {
           content.classList.add('markdown-body'); outputs.set(event.messageId, content)
         }
         queueMarkdown(content, event.text)
+        if (activity) activity.phase = 'reply'
         promoteFinal(event.messageId)
+        update()
         break
       }
       case 'thinking': showThinking(event); break
@@ -828,7 +891,7 @@ function init(): void {
         closePermission(event.permissionId, permissionResult(event.decision ?? (event.allowed ? 'allow-once' : 'deny')))
         break
       case 'warning': notice(event.text, 'warning'); break
-      case 'error': hadError = true; notice(event.text, 'error'); break
+      case 'error': hadError = true; notice(event.text, 'error'); update(); break
       case 'done':
         if (restoring && legacySuccessfulTurn && !activity?.finalId && legacyFinalCandidate) promoteFinal(legacyFinalCandidate)
         if (!restoring) allowAll = event.allowAll ?? false

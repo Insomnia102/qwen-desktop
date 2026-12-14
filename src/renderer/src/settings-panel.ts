@@ -1,10 +1,10 @@
-import {renderSettingsModels} from './settings-models-panel'
+import {renderSettingsModels,type CliModelDraft} from './settings-models-panel'
 import {t,msg,translateMessage} from '../../shared/i18n'
 import type { QwenAPI, WorkspaceView } from '../../shared/qwen'
 import { SETTINGS_FIELDS, type SettingDefinition, type SettingValue, type SettingsScope, type SettingsView } from '../../shared/settings'
 import { SETTINGS_HELP } from '../../shared/settings-help'
 
-export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (workspace: WorkspaceView) => void, onClose: () => void): void {
+export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (workspace: WorkspaceView) => void, onClose: () => void, modelDraft?: CliModelDraft, hasChat = false): void {
   const dialog = document.createElement('dialog')
   dialog.className = 'settings-dialog'
   dialog.setAttribute('aria-labelledby', 'settings-title')
@@ -53,7 +53,7 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
   let currentScope: SettingsScope = 'user'
   const modelsSection = t('Модели и провайдеры')
   let disposeModels: (()=>void)|undefined
-  let section = SETTINGS_FIELDS[0].section
+  let section = modelDraft ? modelsSection : SETTINGS_FIELDS[0].section
   let busy = false, closed = false
   const drafts = new Map<SettingsScope, { view: SettingsView; changes: Record<string, SettingValue | null> }>()
   const current = (): { view: SettingsView; changes: Record<string, SettingValue | null> } | undefined => drafts.get(currentScope)
@@ -67,6 +67,7 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
   }
   function update(): void {
     const draft = current()
+    dialog.dataset.busy = String(busy)
     save.disabled = busy || !draft || !Object.keys(draft.changes).length
     reload.disabled = busy; cancel.disabled = busy
     fields.disabled = busy; search.disabled = busy || section === modelsSection
@@ -177,7 +178,8 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
             if(draft)draft.view=reply.value
             update()
           })
-        },status)
+        },status,modelDraft,hasChat)
+        modelDraft=undefined
         update();return
       }
       const term = search.value.trim().toLocaleLowerCase()
@@ -201,7 +203,6 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
         drafts.set(scope, { view: reply.value, changes: force ? {} : previous?.changes ?? {} })
         status('')
       }
-      render()
     } catch (error) { if (!closed) status(error instanceof Error ? error.message : String(error), true) }
     finally { busy = false; if (!closed) { render(); update() } }
   }
@@ -230,5 +231,5 @@ export function openSettings(api: QwenAPI, hasProject: boolean, onSaved: (worksp
   // Ordinary Tab navigation is preserved; this is a native accessible dialog.
   dialog.showModal()
   void load('user')
-  search.focus()
+  if (!search.disabled) search.focus()
 }

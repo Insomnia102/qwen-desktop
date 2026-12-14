@@ -1,3 +1,6 @@
+import { listWorkflows, readWorkflow, runArguments, saveWorkflow } from './workflow-files'
+import { WorkflowExecution } from './workflow-runner'
+import type { WorkflowRun } from '../shared/workflows'
 import type { SettingsModelMutation } from '../shared/settings-models'
 import {t} from '../shared/i18n'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell, clipboard, type IpcMainInvokeEvent } from 'electron'
@@ -18,7 +21,7 @@ import { probeMcp } from './mcp-client'
 import { McpConsent } from './mcp-consent'
 import type { McpConfig, McpView } from '../shared/mcp'
 import {DesktopStore} from './desktop-store'
-import {RuntimeManager} from './runtime-manager'
+import {RuntimeManager, pathExecutable} from './runtime-manager'
 import {waitFor,closeSession} from './async-lifecycle'
 import {checkConnection} from './connection-check'
 import {isUiLanguage,type ConnectionState} from '../shared/desktop'
@@ -59,6 +62,13 @@ let studioStore: StudioStore | undefined
 let skillsStore: SkillsStore | undefined
 let desktopStore:DesktopStore|undefined
 let runtimeManager:RuntimeManager|undefined
+const workflowOperations = new Map<number, {
+  abort: AbortController
+  execution: WorkflowExecution
+  view: WorkflowRun
+  active: boolean
+}>()
+const workflowBusy = (): boolean => [...workflowOperations.values()].some(({ active }) => active)
 const runtimeOperations=new Map<number,AbortController>()
 let skillTestsService:SkillTestsService|undefined
 function skillTests():SkillTestsService{
@@ -186,6 +196,7 @@ function view(state: WindowState): WorkspaceView {
 function cancel(state: WindowState): void {
   runtimeOperations.get(state.id)?.abort(); connectionChecks.get(state.id)?.abort()
   probes.get(state.id)?.abort();skillTestsService?.cancel(state.id)
+  workflowOperations.get(state.id)?.abort.abort()
   if (!state.run) return
   state.run?.abort.abort()
   for (const pending of state.run?.permissions.values() ?? []) pending.finish('deny')
@@ -202,7 +213,7 @@ export function attachQwenWindow(window: BrowserWindow): void {
   states.set(id, state)
   contents.on('did-start-loading', () => cancel(state))
   window.on('close', () => { cancel(state); try { store?.flush() } catch (error) { storageError(error) } })
-  window.on('closed', () => { cancel(state); states.delete(id) })
+  window.on('closed', () => { cancel(state); states.delete(id); workflowOperations.delete(id) })
 }
 
 export function stopQwen(): void {
@@ -366,10 +377,74 @@ async function runPrompt(state: WindowState, run: Run, prompt: string, cwd: stri
 export function registerQwenIPC(): void {
   const scopeOf=(value:unknown):SettingsScope=>{if(value!=='user'&&value!=='project')throw new Error('Неизвестная область');return value}
   const textOf=(value:unknown):string=>{if(typeof value!=='string'||value.length>1000)throw new Error('Некорректный идентификатор');return value}
-  const idle=(state:WindowState):void=>{if(state.selecting||runtimeOperations.size||connectionChecks.size||probes.size||skillTestsService?.busy||[...states.values()].some(s=>s.run))throw new Error('Дождитесь завершения текущей операции')}
+  const idle=(state:WindowState):void=>{if(state.selecting||runtimeOperations.size||connectionChecks.size||probes.size||skillTestsService?.busy||workflowBusy()||[...states.values()].some(s=>s.run))throw new Error('Дождитесь завершения текущей операции')}
   const handle=(name:string,fn:(state:WindowState,...args:unknown[])=>unknown,mutating=false):void=>{
     ipcMain.handle(`qwen:${name}`,async(event,...args:unknown[])=>{try{const state=stateFor(event);if(mutating)idle(state);return ok(await fn(state,...args))}catch(error){return fail(errorText(error))}})
   }
+  const workflowCwd = (state: WindowState): string => {
+    const cwd = selectedCwd(state)
+    if (!cwd) throw Error('Open a workspace to use Workflows.')
+    return cwd
+  }
+  handle('get-workflows', state => {
+    const cwd = selectedCwd(state)
+    return {
+      cwd,
+      userSettings: settings().load('user', cwd).path,
+      projectSettings: cwd ? settings().load('project', cwd).path : null,
+      files: cwd ? listWorkflows(cwd) : []
+    }
+  })
+  handle('get-workflow', (state, name) => readWorkflow(workflowCwd(state), textOf(name)))
+  handle('save-workflow', (state, graph, revision) =>
+    saveWorkflow(workflowCwd(state), graph, revision === null ? null : textOf(revision)), true)
+  handle('enable-workflows', state => {
+    const cwd = workflowCwd(state)
+    const view = settings().loadCoreTools('user', cwd)
+    settings().saveCoreTools({ scope: 'user', revision: view.revision, changes: { workflow: true } }, cwd)
+  }, true)
+  handle('get-workflow-run', state => workflowOperations.get(state.id)?.view ?? null)
+  handle('cancel-workflow', state => { workflowOperations.get(state.id)?.abort.abort() })
+  handle('answer-workflow-permission', (state, id, option) => {
+    const run = workflowOperations.get(state.id)
+    if (!run?.active || run.abort.signal.aborted) throw Error('The workflow has already ended.')
+    return run.execution.answer(textOf(id), textOf(option))
+  })
+  handle('start-workflow', async (state, name, revision, args) => {
+    const cwd = workflowCwd(state)
+    const file = readWorkflow(cwd, textOf(name))
+    if (file.revision !== textOf(revision)) throw Error('Workflow changed on disk. Reopen it before running.')
+    if (settings().disabledCoreTools(cwd).includes('workflow')) throw Error('Workflow is disabled by the Qwen tool policy.')
+    if (mcp().loadMcp('project', cwd).servers.some(entry => entry.enabled &&
+      ['Текущая папка', '.mcp.json проекта'].includes(entry.source) &&
+      !consents().has(cwd, entry.name, entry.config))) {
+      throw Error('Review enabled project MCP connections in Desktop before running this workflow.')
+    }
+    const input = runArguments(file, args)
+    const run = {
+      abort: new AbortController(),
+      execution: new WorkflowExecution(),
+      view: { name: file.name, status: 'starting', steps: [], logs: [], approvals: [] } as WorkflowRun,
+      active: true
+    }
+    workflowOperations.set(state.id, run)
+    try {
+      const runtime = await runtimes().inspect(run.abort.signal)
+      if (run.abort.signal.aborted) throw Error('Workflow startup was cancelled.')
+      if (!runtime.ready) throw Error('Prepare Qwen CLI in Model connection first.')
+      const node = pathExecutable('node')
+      if (!node) throw Error('Node.js is required to start the Qwen workflow runtime.')
+      void run.execution.run({
+        node, cli: cliPath(), cwd, file, args: input, signal: run.abort.signal,
+        update: view => { run.view = { ...view, name: file.name } }
+      }).catch(() => {
+        run.view = { ...run.view, status: 'failed', error: 'Could not start Qwen.', approvals: [] }
+      }).finally(() => { run.active = false })
+    } catch (error) {
+      workflowOperations.delete(state.id)
+      throw error
+    }
+  }, true)
   handle('plan-skill-tests',(state,request)=>skillTests().plan(state.id,request,selectedCwd(state)),true)
   handle('reply-skill-test',(state,id,text)=>{if(text!==null&&(typeof text!=='string'||text.length>8000))throw Error('Invalid dialogue reply');skillTests().runner.reply(state.id,textOf(id),text as string|null)})
   handle('suggest-skill-test-reply',(state,id)=>skillTests().runner.suggest(state.id,textOf(id)))
@@ -511,6 +586,7 @@ export function registerQwenIPC(): void {
   })
 
   ipcMain.handle('qwen:start', (event, payload: unknown) => {
+    if (workflowBusy()) return fail('A workflow is running.')
     try {
       const state = stateFor(event)
       if (state.run || state.selecting || runtimeOperations.size || connectionChecks.size || probes.size || skillTestsService?.busy) return fail('Сначала завершите текущую операцию')

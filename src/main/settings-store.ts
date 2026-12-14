@@ -18,6 +18,9 @@ function get(data: Record<string, unknown>, key: string): unknown {
   return value
 }
 const scalar = (value: unknown): SettingValue | null => ['boolean', 'string', 'number'].includes(typeof value) ? value as SettingValue : null
+// The CLI reads credentials via modelProviders[].envKey, not a per-model apiKey.
+const managedModelKey = (group: string, model: string): string =>
+  'QWEN_DESKTOP_KEY_' + createHash('sha256').update(group + '\0' + model).digest('hex').slice(0, 24).toUpperCase()
 
 export class SettingsStore {
   private userPath: string
@@ -112,7 +115,9 @@ export class SettingsStore {
           const id='cli:'+provider+':'+entry.id
           result.set(id,{id,label:typeof entry.name==='string'?entry.name:entry.id,model:entry.id,
             provider:protocol as 'openai'|'anthropic'|'gemini',baseUrl:typeof entry.baseUrl==='string'?entry.baseUrl:'',
-            keySource:'inherit',envKey:typeof entry.envKey==='string'?entry.envKey:'',hasKey:Boolean(entry.apiKey),
+            keySource:'inherit',envKey:typeof entry.envKey==='string'?entry.envKey:'',hasKey:Boolean(entry.apiKey ||
+              (entry.envKey === managedModelKey(provider, entry.id) &&
+                object(layer.document.data.env) && typeof layer.document.data.env[entry.envKey] === 'string')),
             source:layer.scope??'system',sourcePath:layer.document.path,sourceRevision:layer.document.revision})
         }
       }
@@ -216,8 +221,18 @@ export class SettingsStore {
         ? list.findIndex((e) => object(e) && e.id === profile.model)
         : list.length
       if (index < 0) throw Error('Model no longer exists; reload settings')
+      const oldEnv = profile?.envKey
+      const oldManaged = Boolean(profile && oldEnv === managedModelKey(group, profile.model))
+      const clearManagedKey = (): void => {
+        if (oldManaged && oldEnv && !Object.entries(object(providers) ? providers : {}).some(([g, candidates]) =>
+          Array.isArray(candidates) && candidates.some((entry, i) =>
+            (g !== group || i !== index) && object(entry) && entry.envKey === oldEnv
+          )
+        )) paths.push([['env', oldEnv], undefined])
+      }
       if (request.action === 'delete') {
         if (!profile) throw Error('Unknown model')
+        clearManagedKey()
         paths.push([['modelProviders', group, index], undefined])
         if (
           get(doc.data, 'model.name') === profile.model &&
@@ -263,6 +278,24 @@ export class SettingsStore {
           throw Error('Use another provider group for a different protocol')
         if (list.some((e, i) => i !== index && object(e) && e.id === request.model.trim()))
           throw Error('Model ID already exists in this provider group')
+        const model = request.model.trim()
+        let envKey = request.envKey
+        if (request.apiKey) {
+          if (request.scope !== 'user') throw Error('В настройках проекта укажите только имя переменной окружения.')
+          if (envKey && (!oldManaged || envKey !== oldEnv))
+            throw Error('Укажите либо имя переменной окружения, либо API-ключ.')
+          envKey = managedModelKey(group, model)
+          paths.push([['env', envKey], request.apiKey])
+          if (profile) paths.push([['modelProviders', group, index, 'apiKey'], undefined])
+        } else if (oldManaged && envKey === oldEnv) {
+          if (request.clearApiKey) envKey = ''
+          else if (model !== profile?.model && oldEnv) {
+            envKey = managedModelKey(group, model)
+            const saved = object(doc.data.env) ? doc.data.env[oldEnv] : undefined
+            if (typeof saved === 'string') paths.push([['env', envKey], saved])
+          }
+        }
+        if (oldEnv !== envKey) clearManagedKey()
         const prefix: (string | number)[] = ['modelProviders', group, index]
         if (!profile)
           paths.push([
@@ -271,7 +304,7 @@ export class SettingsStore {
               id: request.model.trim(),
               name: request.label.trim(),
               ...(request.baseUrl ? { baseUrl: request.baseUrl } : {}),
-              ...(request.envKey ? { envKey: request.envKey } : {})
+              ...(envKey ? { envKey } : {})
             }
           ])
         else
@@ -279,11 +312,10 @@ export class SettingsStore {
             ['id', request.model.trim()],
             ['name', request.label.trim()],
             ['baseUrl', request.baseUrl || undefined],
-            ['envKey', request.envKey || undefined]
+            ['envKey', envKey || undefined]
           ] as const)
             paths.push([[...prefix, key], value])
-        if (request.clearApiKey) paths.push([[...prefix, 'apiKey'], undefined])
-        if (request.apiKey) paths.push([[...prefix, 'apiKey'], request.apiKey])
+        if (profile && request.clearApiKey) paths.push([[...prefix, 'apiKey'], undefined])
         if (group !== request.provider) paths.push([['providerProtocol', group], request.provider])
         if (
           request.useAsDefault ||
@@ -401,6 +433,7 @@ export class SettingsStore {
         let enabled: unknown = ['list_directory', 'todo_write', 'lsp', 'workflow'].includes(tool.name) ? false : undefined
         let source = 'Qwen Code'
         for (const layer of layers) {
+          if (tool.name === 'workflow' && layer.scope === 'project') continue
           const value = get(layer.document.data, feature)
           if (value !== undefined) { enabled = value; source = layer.name }
         }
@@ -439,7 +472,7 @@ export class SettingsStore {
       if (view.tools[name].locked) throw new Error(`Инструмент ${name} ограничен другой настройкой`)
       disabled = disabled.filter(rule => !this.toolMatches(rule, tool))
       if (!enabled) disabled.push(name)
-      else if (flags[name]) changes[flags[name]] = true
+      else if (flags[name] && (name !== 'workflow' || request.scope === 'user')) changes[flags[name]] = true
     }
     changes['tools.disabled'] = [...new Set(disabled)]
     this.patch(doc, changes)

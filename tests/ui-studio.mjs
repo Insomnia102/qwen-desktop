@@ -20,7 +20,7 @@ const {build}=require('esbuild')
 const source=(await build({stdin:{contents:"import './src/renderer/src/bootstrap.ts';import {EditorView} from '@codemirror/view';import {undo,redo} from '@codemirror/commands';globalThis.__skillEditorTest={EditorView,undo,redo}",resolveDir:appRoot},bundle:true,write:false,format:'iife',platform:'browser',target:'es2022'})).outputFiles[0].text
 const css = await readFile(join(output, 'assets', names.find(x => x.endsWith('.css'))), 'utf8')
 const launches = [], errors = [], decisions = [], management = []
-let h, dom, listener, savedTheme
+let h, dom, listener, savedTheme, releaseFirstToken, releaseReasoning
 const tick = () => new Promise(resolve => setTimeout(resolve, 25))
 async function wait(predicate) {
   const until = Date.now() + 4000
@@ -32,6 +32,13 @@ const query = ({ prompt, options }) => {
   return { initialized: Promise.resolve(), getSessionId: () => id, close: async () => {},
     async *[Symbol.asyncIterator]() {
       if (prompt.includes('with tools')) {
+        if (prompt === 'First conversation with tools') {
+          await new Promise(resolve => { releaseFirstToken = resolve })
+          yield { type: 'stream_event', event: { type: 'content_block_start', index: 0,
+            content_block: { type: 'thinking', thinking: 'Saved thinking text' }
+          } }
+          await new Promise(resolve => { releaseReasoning = resolve })
+        }
         yield { type: 'assistant', uuid: randomUUID(), message: { id: 'same-provider-id', content: [
           { type: 'text', text: 'Сначала проверю файлы.' }, { type: 'thinking', thinking: 'Saved thinking text' }, { type: 'tool_use', id: 'tool-1', name: 'tool_call',
             input: { name: 'mcp__custom__write_report', arguments: { file_path: 'report.md' } } }
@@ -86,6 +93,7 @@ async function boot() {
     deleteChat: id => { management.push({ mode: 'delete', id }); return h.invoke('delete-chat', id) },
     setMode: mode => h.invoke('set-mode', mode),
     getSettings: scope => h.invoke('get-settings', scope), saveSettings: payload => h.invoke('save-settings', payload),
+    getSettingsModels: scope => h.invoke('get-settings-models', scope), changeSettingsModel: payload => h.invoke('change-settings-model', payload),
     getCoreTools: scope => h.invoke('get-core-tools', scope), saveCoreTools: payload => h.invoke('save-core-tools', payload),
     newChat: () => h.invoke('new-chat'), start: payload => h.invoke('start', payload), cancel: () => h.invoke('cancel'),
     approve: (id, decision) => { decisions.push(decision); return h.invoke('approve', id, decision) },
@@ -170,7 +178,9 @@ try {
   assert.equal(el('.settings-dialog'), null)
   await click('#choose-workdir'); await idle()
 
-  assert.equal(el('#nav-skills').nextElementSibling.id,'open-skill-tests');assert.equal(el('#open-skill-tests').nextElementSibling.id,'open-system-prompt')
+  assert.equal(el('#nav-skills').nextElementSibling.id,'open-skill-tests')
+  assert.equal(el('#open-workflows').closest('.nav-section'), el('#open-skill-tests').closest('.nav-section'))
+  assert.equal(el('#open-system-prompt').closest('.nav-section'), el('#open-settings').closest('.nav-section'))
   assert.equal(el('#new-chat').closest('.chat-header'),el('.chat-header'))
   assert.equal(el('#stop-qwen').closest('.chat-header'),el('.chat-header'))
   const fillStudio=(selector,value)=>{const n=el(selector);assert.ok(n,selector);n.value=value;n.dispatchEvent(new dom.window.Event('input',{bubbles:true}))}
@@ -178,10 +188,43 @@ try {
   const closeStudio=async()=>{await click('.studio-dialog .settings-footer button:last-child');await wait(()=>!el('.studio-dialog'))}
   await click('#open-models');await wait(()=>el('#model-add')&&!el('#model-add').disabled)
   await click('#model-add');fillStudio('#model-label','UI fixture');fillStudio('#model-id','ui-model');fillStudio('#model-url','http://127.0.0.1:7777/v1')
+  el('#model-key-source').value = 'stored'
+  el('#model-key-source').dispatchEvent(new dom.window.Event('change',{bubbles:true}))
+  fillStudio('#model-key','fixture-desktop-secret')
   await submitStudio();await wait(()=>el('#model-use'))
   await click('#model-use');await wait(()=>el('.studio-dialog .settings-message').textContent.includes('выбрана'))
   await closeStudio();await wait(()=>el('#model-profile').selectedOptions[0].textContent==='UI fixture')
   const selectedProfile=(await h.invoke('get-studio','user')).value.selectedModelId
+  const settingsBefore = await readFile(settingsPath, 'utf8')
+  await click('#open-models')
+  await wait(()=>el('#model-copy-to-cli'))
+  await click('#model-copy-to-cli')
+  await wait(()=>el('#settings-model-id'))
+  assert.equal(el('.models-dialog'), null)
+  assert.equal(el('#settings-model-id').value, 'ui-model')
+  assert.equal(el('#settings-model-url').value, 'http://127.0.0.1:7777/v1')
+  assert.equal(el('#settings-model-key').value, '')
+  assert.match(el('.settings-model-path').textContent, /settings\.json$/)
+  assert.equal(await readFile(settingsPath, 'utf8'), settingsBefore)
+  fillStudio('#settings-model-label', 'CLI fixture')
+  fillStudio('#settings-model-env', 'FIXTURE_CLI_TOKEN')
+  el('.settings-model-editor').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}))
+  await wait(()=>!el('.settings-model-editor'))
+  const cliFixture = JSON.parse(await readFile(settingsPath, 'utf8')).modelProviders.openai.find(x=>x.id==='ui-model')
+  assert.equal(cliFixture.envKey, 'FIXTURE_CLI_TOKEN')
+  assert.equal(Object.hasOwn(cliFixture, 'apiKey'), false)
+  await wait(()=>el('#model-profile').selectedOptions[0]?.textContent==='CLI · CLI fixture')
+  assert.equal((await h.invoke('get-studio','user')).value.selectedModelId, 'cli:openai:ui-model')
+  assert.doesNotMatch(await readFile(settingsPath, 'utf8'), /fixture-desktop-secret/)
+  await click('.settings-footer button:nth-child(2)')
+  assert.ok([...el('#model-profile').options].some(o=>o.textContent==='UI fixture'))
+  const catalogue = (await h.invoke('get-settings-models','user')).value
+  assert.ok((await h.invoke('change-settings-model',{action:'delete', scope:'user', revision:catalogue.revision, id:'cli:openai:ui-model'})).ok)
+  assert.ok((await h.invoke('select-model',selectedProfile)).ok)
+  await click('#open-models');await wait(()=>el('#model-add-cli')&&!el('#model-add-cli').disabled)
+  await click('#model-add-cli');await wait(()=>el('#settings-model-id'))
+  assert.equal(el('#settings-model-id').value,'')
+  await click('.settings-footer button:nth-child(2)')
   await click('#open-system-prompt');await wait(()=>el('#system-prompt')&&!el('#prompt-save').closest('fieldset').disabled)
   fillStudio('#system-prompt','GLOBAL_UI_PROMPT');await submitStudio();await wait(()=>el('.studio-dialog .settings-message').textContent.includes('Сохранено'))
   await click('.prompt-dialog [data-scope="project"]');await wait(()=>el('.prompt-dialog [data-scope="project"]').getAttribute('aria-pressed')==='true')
@@ -297,7 +340,16 @@ try {
   assert.equal((await h.view()).mode, 'default')
   const firstId = (await h.view()).chat.id
   await send('First conversation with tools')
+  await wait(() => releaseFirstToken && el('.activity')?.dataset.particles === 'awaiting')
+  const particleCloud = el('.activity-particles')
+  assert.equal(particleCloud.getAttribute('aria-hidden'), 'true')
+  assert.equal(particleCloud.querySelectorAll('i').length, 9)
+  releaseFirstToken()
+  await wait(() => releaseReasoning && el('.activity')?.dataset.particles === 'reasoning')
+  assert.equal(el('.activity-particles'), particleCloud)
+  releaseReasoning()
   await wait(() => all('.permission-actions button').length === 3)
+  assert.equal(el('.activity').dataset.particles, 'off')
   assert.equal(all('.saved-chat').every(button => button.disabled), true)
   all('.permission-actions button')[1].click()
   await idle(); await tick()
@@ -311,6 +363,7 @@ try {
   assert.ok(el('.activity .tool-entry'))
   assert.ok(el('.activity .permission'))
   assert.equal(el('.activity').open, false)
+  assert.equal(el('.activity').dataset.particles, 'off')
   assert.equal(el('.thinking-panel').closest('.activity'), el('.activity'))
   assert.equal(all('.messages > .thinking-panel, .messages > .turn-thinking').length, 0)
   assert.equal(el('.thinking-panel').open, true)
@@ -334,6 +387,7 @@ try {
   assert.equal(all('.saved-chat').length, 3)
   await click(`[data-chat-id="${firstId}"]`); await idle()
   assert.match(el('.thinking-content').textContent, /Saved thinking text/)
+  assert.equal(el('.activity').dataset.particles, 'off')
   assert.match(el('.tool-output').textContent, /Saved MCP result/)
   assert.equal(all('.permission-actions button').length, 0, 'Historical permission has active buttons')
   assert.match(el('.permission-result').textContent, /не включает автоодобрение/)

@@ -34,6 +34,7 @@ export function openOnboarding(api:QwenAPI,initial:ConnectionState):Promise<void
   const unsubscribe=api.onEvent(event=>{if(event.type==='runtime-progress'&&!closed){runtimeMessage=t(({checking:'Checking Qwen CLI…',installing:'Installing Qwen CLI…',verifying:'Verifying Qwen CLI…'} as const)[event.phase]);render(runtimeMessage)}})
   const finish=():void=>{if(closed)return;closed=true;unsubscribe();draft.apiKey='';shell.remove();if(app){app.inert=wasInert;if(previousAria==null)app.removeAttribute('aria-hidden');else app.setAttribute('aria-hidden',previousAria)}resolve()}
   function render(message='',error=false):void {
+   shell.dataset.busy=String(busy)
    shell.replaceChildren()
    const card=el('div','onboarding-card'),top=el('div','onboarding-top'),brand=el('div','onboarding-brand'),logo=el('img');logo.src=document.querySelector<HTMLImageElement>('.brand-logo')?.src??'./qwen.svg';logo.alt='';brand.append(logo,el('span','','Qwen Desktop'))
    const lang=select(languageNames);lang.id='onboarding-language';lang.value=getLanguage();lang.disabled=busy;lang.setAttribute('aria-label',t('Interface language'));top.append(brand,lang)

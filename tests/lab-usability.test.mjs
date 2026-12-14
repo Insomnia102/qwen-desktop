@@ -444,3 +444,33 @@ test('live Lab permits read-only scenario navigation and retains scroll, disclos
   assert.match(d.querySelector('.lab-final-verdict').textContent, /Автоматическая оценка/)
   dom.window.close()
 })
+
+test('native model secrets use a dedicated env entry and are not written into project settings or returned to the UI', () =>
+  fixture(async (base) => {
+    const { store, project } = await storeFixture(base)
+    let view = store.settingsModels('user', project)
+    const request = {
+      scope: 'user', action: 'save', id: null, group: 'openai', provider: 'openai',
+      model: 'new-native', label: 'New native', baseUrl: 'https://example.invalid/v1',
+      envKey: '', apiKey: 'fixture-private-cli-key', useAsDefault: false
+    }
+    const projectView = store.settingsModels('project', project)
+    assert.throws(() => store.changeSettingsModel({ ...request, scope: 'project', revision: projectView.revision }, project), /переменной окружения/)
+    assert.equal(store.settingsModels('project', project).revision, projectView.revision)
+    assert.throws(() => store.changeSettingsModel({ ...request, envKey: 'PRIVATE_KEY', revision: view.revision }, project), /либо/)
+    view = store.changeSettingsModel({ ...request, revision: view.revision }, project)
+    const saved = view.models.find(m => m.id === 'cli:openai:new-native')
+    assert.ok(saved?.hasKey)
+    assert.doesNotMatch(JSON.stringify(view), /fixture-private-cli-key/)
+    let settings = store.testRuntimeConfig(project).settings
+    assert.match(saved.envKey, /^QWEN_DESKTOP_KEY_/)
+    assert.equal(settings.env[saved.envKey], 'fixture-private-cli-key')
+    assert.equal(settings.env.PRIVATE_KEY, 'DO_NOT_EXPOSE')
+    view = store.changeSettingsModel({
+      ...request, id: saved.id, apiKey: undefined, clearApiKey: true, envKey: saved.envKey, revision: view.revision
+    }, project)
+    assert.equal(view.models.find(m => m.id === saved.id).hasKey, false)
+    settings = store.testRuntimeConfig(project).settings
+    assert.equal(Object.hasOwn(settings.env, saved.envKey), false)
+    assert.equal(settings.env.PRIVATE_KEY, 'DO_NOT_EXPOSE')
+  }))
