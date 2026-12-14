@@ -1,3 +1,4 @@
+import type { WorkflowCatalog, WorkflowFile, WorkflowGraph, WorkflowRun } from './workflows'
 import type { SettingsModelsView, SettingsModelMutation } from './settings-models'
 export type Reply<T = undefined> = { ok: true; value: T } | { ok: false; error: string }
 export type PermissionDecision = 'allow-once' | 'allow-session' | 'deny'
@@ -63,6 +64,14 @@ export type QwenEvent = { requestId: string } & (
 )
 
 export interface QwenAPI {
+  getWorkflows: () => Promise<Reply<WorkflowCatalog>>
+  getWorkflow: (name: string) => Promise<Reply<WorkflowFile>>
+  saveWorkflow: (graph: WorkflowGraph, revision: string | null) => Promise<Reply<WorkflowFile>>
+  enableWorkflows: () => Promise<Reply<void>>
+  startWorkflow: (name: string, revision: string, args: Record<string, string>) => Promise<Reply<void>>
+  getWorkflowRun: () => Promise<Reply<WorkflowRun | null>>
+  cancelWorkflow: () => Promise<Reply<void>>
+  answerWorkflowPermission: (id: string, option: string) => Promise<Reply<void>>
   planSkillTests(request:import('./skill-tests').PlanSkillTestsRequest):Promise<Reply<import('./skill-tests').SkillTestSuiteInput>>
   replySkillTest(id:string,text:string|null):Promise<Reply>
   suggestSkillTestReply(id:string):Promise<Reply<string>>

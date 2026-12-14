@@ -78,6 +78,7 @@ export function panel(title: string, description: string, onClose: () => void) {
   }
   const setBusy = (value: boolean): void => {
     busy = value
+    dialog.dataset.busy = String(value)
     close.disabled = value
     dialog.querySelectorAll<HTMLFieldSetElement>('fieldset').forEach((n) => {
       n.disabled = value || n.dataset.readonly === 'true' || n.dataset.draftBlocked === 'true'

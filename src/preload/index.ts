@@ -3,6 +3,14 @@ import { electronAPI } from '@electron-toolkit/preload'
 import type { QwenAPI, QwenEvent } from '../shared/qwen'
 
 const api: QwenAPI = {
+  getWorkflows: () => ipcRenderer.invoke('qwen:get-workflows'),
+  getWorkflow: name => ipcRenderer.invoke('qwen:get-workflow', name),
+  saveWorkflow: (graph, revision) => ipcRenderer.invoke('qwen:save-workflow', graph, revision),
+  enableWorkflows: () => ipcRenderer.invoke('qwen:enable-workflows'),
+  startWorkflow: (name, revision, args) => ipcRenderer.invoke('qwen:start-workflow', name, revision, args),
+  getWorkflowRun: () => ipcRenderer.invoke('qwen:get-workflow-run'),
+  cancelWorkflow: () => ipcRenderer.invoke('qwen:cancel-workflow'),
+  answerWorkflowPermission: (id, option) => ipcRenderer.invoke('qwen:answer-workflow-permission', id, option),
   getSettingsModels: scope => ipcRenderer.invoke('qwen:get-settings-models', scope),
   changeSettingsModel: request => ipcRenderer.invoke('qwen:change-settings-model', request),
   planSkillTests:request=>ipcRenderer.invoke('qwen:plan-skill-tests',request),

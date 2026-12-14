@@ -12,7 +12,7 @@ function createWindow(): void {
     minWidth: 720,
     minHeight: 580,
     title: 'Qwen Desktop',
-    backgroundColor: '#1c1c20',
+    backgroundColor: '#191a1c',
     show: false,
     autoHideMenuBar: true,
     icon,

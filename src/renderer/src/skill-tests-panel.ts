@@ -1158,6 +1158,7 @@ export function openSkillTests(
     }
     const completed = batch.cases.filter((c) => !['queued', 'running'].includes(c.status)).length
     const progress = el('section', 'lab-run-progress')
+    progress.dataset.state = batch.status
     progress.setAttribute('aria-label', t('Ход выполнения'))
     const meter = el('progress')
     meter.max = batch.cases.length

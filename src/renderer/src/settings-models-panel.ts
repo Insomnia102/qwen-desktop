@@ -1,16 +1,20 @@
-import { t } from '../../shared/i18n'
+import { t, translateMessage } from '../../shared/i18n'
 import type { QwenAPI, WorkspaceView } from '../../shared/qwen'
 import type { SettingsScope } from '../../shared/settings'
 import type { SettingsModelsView, SettingsModelMutation } from '../../shared/settings-models'
 import type { ModelProfile, ModelProvider } from '../../shared/studio'
 import { el, button, field, input, select, confirmAction } from './panel-kit'
 
+export type CliModelDraft = 'new' | ModelProfile
+
 export function renderSettingsModels(
   parent: HTMLElement,
   api: QwenAPI,
   scope: SettingsScope,
   onSaved: (workspace: WorkspaceView) => void,
-  status: (message: string, error?: boolean) => void
+  status: (message: string, error?: boolean) => void,
+  draft?: CliModelDraft,
+  hasChat = false
 ): () => void {
   let disposed = false,
     view: SettingsModelsView | undefined,
@@ -30,11 +34,12 @@ export function renderSettingsModels(
   )
   parent.append(root)
   const error = (e: unknown): void => {
-    if (!disposed) status(e instanceof Error ? e.message : String(e), true)
+    if (!disposed) status(translateMessage(e instanceof Error ? e.message : String(e)), true)
   }
-  const mutate = async (request: SettingsModelMutation): Promise<void> => {
+  const mutate = async (request: SettingsModelMutation, selectForChat = false): Promise<void> => {
     if (busy || disposed) return
     busy = true
+    root.dataset.busy = 'true'
     const disabled = new Map(
       Array.from(
         root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
@@ -52,15 +57,25 @@ export function renderSettingsModels(
       onSaved(reply.value.workspace)
       status(t('Модели сохранены в settings.json.'))
       render()
+      if (selectForChat && request.action === 'save') {
+        try {
+          const selected = await api.selectModel('cli:' + request.group + ':' + request.model)
+          if (!selected.ok) throw Error(selected.error)
+          if (!disposed) onSaved(selected.value)
+        } catch {
+          if (!disposed) status(t('Модель записана в settings.json, но не выбрана для чата. Выберите её в списке моделей.'), true)
+        }
+      }
     } catch (e) {
       error(e)
     } finally {
       busy = false
+      root.dataset.busy = 'false'
       disabled.forEach((was, n) => (n.disabled = was))
       if (!disposed) render()
     }
   }
-  function editor(profile: ModelProfile | null): void {
+  function editor(profile: ModelProfile | null, seed?: ModelProfile): void {
     if (!view) return
     const old = root.querySelector('.settings-model-editor')
     old?.remove()
@@ -71,20 +86,21 @@ export function renderSettingsModels(
     )
     const groupValue = profile
       ? profile.id.slice(4, profile.id.length - profile.model.length - 1)
-      : 'openai'
+      : seed?.provider ?? 'openai'
     const group = input(groupValue),
       provider = select([
         ['openai', 'OpenAI-compatible'],
         ['anthropic', 'Anthropic'],
         ['gemini', 'Gemini']
       ]),
-      name = input(profile?.model ?? ''),
-      label = input(profile?.label ?? ''),
-      url = input(profile?.baseUrl ?? ''),
-      env = input(profile?.envKey ?? ''),
+      name = input(profile?.model ?? seed?.model ?? ''),
+      label = input(profile?.label ?? seed?.label ?? ''),
+      url = input(profile?.baseUrl ?? seed?.baseUrl ?? ''),
+      env = input(profile?.envKey ?? (seed?.keySource === 'environment' ? seed.envKey : '')),
       secret = input(''),
       clear = el('input'),
-      use = el('input')
+      use = el('input'),
+      inChat = el('input')
     group.id = 'settings-model-group'
     provider.id = 'settings-model-protocol'
     name.id = 'settings-model-id'
@@ -92,7 +108,7 @@ export function renderSettingsModels(
     url.id = 'settings-model-url'
     env.id = 'settings-model-env'
     secret.id = 'settings-model-key'
-    provider.value = profile?.provider ?? 'openai'
+    provider.value = profile?.provider ?? seed?.provider ?? 'openai'
     group.required = name.required = label.required = true
     group.maxLength = 80
     name.maxLength = 160
@@ -120,18 +136,27 @@ export function renderSettingsModels(
       env,
       t('Можно использовать переменную из окружения или раздела env в settings.json.')
     )
-    field(
+    if (scope === 'user') field(
       fields,
       t('API-ключ'),
       secret,
       t(
-        'При вводе ключ записывается в settings.json открытым текстом. Пустое поле сохраняет существующий ключ.'
+        'Ключ сохраняется открытым текстом в разделе env файла settings.json. Оставьте пустым, если указали свою переменную окружения.'
       )
     )
-    clear.type = use.type = 'checkbox'
-    use.checked = view.selectedModelId === profile?.id
+    if (seed?.hasKey) fields.append(el('p', 'mcp-help', t('Защищённый ключ Desktop не скопирован. Для CLI укажите имя переменной окружения или введите ключ заново.')))
+    clear.type = use.type = inChat.type = 'checkbox'
+    inChat.id = 'settings-model-use-in-chat'
+    use.checked = Boolean(profile && view.selectedModelId === profile.id)
     if (profile?.hasKey) field(fields, t('Удалить сохранённый ключ'), clear)
     field(fields, t('Использовать как модель CLI по умолчанию'), use)
+    if (seed) {
+      fields.append(el('p', 'mcp-help', t('После добавления того же ID выбирайте модель с пометкой CLI в чатах и сценариях Skills Lab.')))
+      if (hasChat) {
+        inChat.checked = true
+        field(fields, t('Выбрать CLI-модель в текущем чате'), inChat)
+      }
+    }
     const actions = el('div', 'mcp-form-actions'),
       save = button(t('Сохранить модель'), 'button button-primary'),
       cancel = button(t('Отменить'))
@@ -163,7 +188,7 @@ export function renderSettingsModels(
         apiKey: secret.value || undefined,
         clearApiKey: clear.checked,
         useAsDefault: use.checked
-      })
+      }, inChat.checked)
     }
     name.focus({ preventScroll: true })
   }
@@ -249,6 +274,7 @@ export function renderSettingsModels(
       if (!reply.ok) throw Error(reply.error)
       view = reply.value
       render()
+      if (draft) editor(null, draft === 'new' ? undefined : draft)
     })
     .catch(error)
   return () => {

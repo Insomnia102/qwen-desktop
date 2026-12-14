@@ -1,26 +1,36 @@
 import {t,msg} from '../../shared/i18n'
 import type {QwenAPI,Reply} from '../../shared/qwen'
-import type {StudioView,ModelProvider,KeySource,PromptMode} from '../../shared/studio'
+import type {StudioView,ModelProvider,ModelProfile,KeySource,PromptMode} from '../../shared/studio'
 import type {SettingsScope} from '../../shared/settings'
 import {el,button,field,input,select,panel,confirmAction} from './panel-kit'
 import {renderMarkdown} from './markdown'
 const value=<T>(reply:Reply<T>):T=>{if(!reply.ok)throw new Error(reply.error);return reply.value}
-export function openModels(api:QwenAPI,hasChat:boolean,onChanged:()=>void,onClose:()=>void):void{
- const p=panel(t('Модели'),t('Добавляйте API-модели и выбирайте профиль для каждого диалога. «Из настроек Qwen» сохраняет вашу текущую авторизацию CLI.'),onClose)
+export function openModels(api:QwenAPI,hasChat:boolean,onChanged:()=>void,onClose:()=>void,openCli?:(draft?:ModelProfile)=>void):void{
+ const p=panel(t('Модели'),t('Модели CLI доступны в терминале и Desktop. Профили Desktop действуют только в приложении.'),onClose)
  const reload=button(t('Перезагрузить'));reload.onclick=()=>{if(p.canLeave())void p.perform(()=>api.getStudio('user'),r=>{view=value(r);renderList();renderDetail();onChanged()})};p.header.append(reload)
- p.dialog.classList.add('models-dialog');const add=button(t('+ Добавить модель'),'button button-primary');add.id='model-add';p.header.append(add)
+ p.dialog.classList.add('models-dialog')
+ const add=button(t('Добавить профиль Desktop'));add.id='model-add';p.header.append(add)
+ const showCli=(draft?:ModelProfile):void=>{
+  if(!openCli||!p.canLeave())return
+  p.dismiss()
+  openCli(draft)
+ }
+ if(openCli){
+  const cli=button(t('Добавить в Qwen CLI'),'button button-primary');cli.id='model-add-cli'
+  cli.onclick=()=>showCli();p.header.append(cli)
+ }
  const list=el('nav','studio-list'),detail=el('section','studio-detail');p.body.append(list,detail)
  let view:StudioView|undefined,id:string|null=null,creating=false
  function renderList():void{
   list.replaceChildren();const def=button(t('Из настроек Qwen'),'studio-list-item');def.dataset.model='__default';def.onclick=()=>{if(p.canLeave()){id=null;creating=false;renderList();renderDetail()}};list.append(def)
-  for(const profile of view?.profiles??[]){const b=button('','studio-list-item');b.dataset.model=profile.id;b.setAttribute('aria-current',String(profile.id===id));b.append(el('strong','',profile.label),el('small','',`${profile.source?'CLI · ':''}${profile.provider} · ${profile.model}`));b.onclick=()=>{if(p.canLeave()){id=profile.id;creating=false;renderList();renderDetail()}};list.append(b)}
+  for(const profile of view?.profiles??[]){const b=button('','studio-list-item');b.dataset.model=profile.id;b.setAttribute('aria-current',String(profile.id===id));b.append(el('strong','',profile.label),el('small','',`${profile.source?'CLI':'Desktop'} · ${profile.provider} · ${profile.model}`));b.onclick=()=>{if(p.canLeave()){id=profile.id;creating=false;renderList();renderDetail()}};list.append(b)}
  }
  function renderDetail():void{
   detail.replaceChildren();const profile=view?.profiles.find(v=>v.id===id)
   if(!creating&&!profile){detail.append(el('h3','',t('Текущая конфигурация Qwen')),el('p','mcp-help',t('Без отдельного профиля SDK использует ваши штатные настройки модели и авторизации. Здесь не меняются сохранённые API-ключи и modelProviders Qwen CLI.')))
    const use=button(t('Использовать в этом диалоге'),'button button-primary');use.disabled=!hasChat;use.onclick=()=>{void p.perform(()=>api.selectModel(null),r=>{value(r);onChanged();p.status(t('Диалог использует настройки Qwen.'))})};detail.append(use);return}
   const form=el('form','mcp-form'),fields=el('fieldset','mcp-form-fields');form.append(fields);detail.append(form,el('p','mcp-help',t('Поддержка thinking и инструментов зависит от выбранной модели и API. Сохранение профиля не отправляет тестовый запрос и не расходует токены.')))
-  detail.prepend(el('h3','',creating?t('Новая модель'):profile!.label))
+  detail.prepend(el('h3','',creating?t('Новый профиль Desktop'):profile!.label))
   const label=input(profile?.label??'',t('Например, Qwen Coding'));label.required=true;label.id='model-label';field(fields,t('Название в интерфейсе'),label)
   const provider=select([['openai',t('OpenAI-совместимый API · Qwen / локальные модели')],['anthropic',t('Anthropic-совместимый API')],['gemini','Gemini API']]);provider.value=profile?.provider??'openai';provider.id='model-provider';field(fields,t('Протокол API'),provider)
   const model=input(profile?.model??'',t('Точный ID у провайдера'));model.required=true;model.id='model-id';field(fields,t('ID модели'),model)
@@ -33,7 +43,11 @@ export function openModels(api:QwenAPI,hasChat:boolean,onChanged:()=>void,onClos
   const visibility=():void=>{envField.hidden=keySource.value!=='environment';secretField.hidden=keySource.value!=='stored';urlField.hidden=provider.value==='gemini';if(provider.value==='gemini'&&!profile?.source)baseUrl.value=''};keySource.onchange=visibility;provider.onchange=visibility;visibility()
   const actions=el('div','mcp-form-actions'),cancel=button(t('Отменить')),save=button(t('Сохранить'),'button button-primary');save.type='submit';save.id='model-save';cancel.onclick=()=>{p.setDirty(false);creating=false;renderDetail();p.status('')};actions.append(cancel,save)
   if(profile){const use=button(t('Использовать в чате'));use.disabled=!hasChat;use.id='model-use';use.onclick=()=>{if(!p.canLeave())return;void p.perform(()=>api.selectModel(profile.id),r=>{value(r);onChanged();p.status(t('Модель выбрана для этого диалога.'))})};actions.prepend(use)
-   const remove=button(t('Удалить'),'button mcp-remove');remove.id='model-remove';remove.onclick=()=>{if(!p.canLeave()||!view)return;confirmAction(t('Удалить профиль модели?'),t('История чатов сохранится. Диалоги с этим профилем вернутся к настройкам Qwen.'),async()=>{const r=value(await api.deleteModel(profile.id,view!.revision));view=r;id=null;p.setDirty(false);renderList();renderDetail();onChanged()})};if(!profile.source)fields.append(remove)}
+   const remove=button(t('Удалить'),'button mcp-remove');remove.id='model-remove';remove.onclick=()=>{if(!p.canLeave()||!view)return;confirmAction(t('Удалить профиль модели?'),t('История чатов сохранится. Диалоги с этим профилем вернутся к настройкам Qwen.'),async()=>{const r=value(await api.deleteModel(profile.id,view!.revision));view=r;id=null;p.setDirty(false);renderList();renderDetail();onChanged()})};if(!profile.source){
+    const publish=button(t('Добавить в Qwen CLI'));publish.id='model-copy-to-cli';publish.onclick=()=>showCli(profile)
+    if(openCli)actions.prepend(publish)
+    fields.append(remove)
+   }}
   if(profile?.source){
     provider.disabled=model.disabled=keySource.disabled=true;envField.hidden=secretField.hidden=true
     fields.prepend(el('p','lab-source-note',t('Настройки Qwen CLI')+' · '+profile.sourcePath))

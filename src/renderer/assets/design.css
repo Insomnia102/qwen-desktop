@@ -1,29 +1,29 @@
 :root, :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-0:#19191d; --surface-1:#212126; --surface-2:#29292f; --surface-3:#35353e;
-  --sidebar:#161619; --canvas:#1c1c20; --bubble:#242429; --user-bubble:#2d293b;
-  --text:#eeedf3; --text-secondary:#c3c0cc; --muted:#96929f;
-  --border:#34323c; --border-strong:#514d60;
-  --accent:#b2a1ff; --accent-fill:#8370e8; --accent-soft:#302a44; --accent-border:#65548f;
+  --surface-0:#171819; --surface-1:#202123; --surface-2:#292b2e; --surface-3:#34363a;
+  --sidebar:#191a1c; --canvas:#17181a; --bubble:#222326; --user-bubble:#262c34;
+  --text:#f0f0f1; --text-secondary:#cbcccf; --muted:#a2a3a8;
+  --border:#34363a; --border-strong:#545760;
+  --accent:#8dc4ff; --accent-fill:#276bd6; --accent-soft:#232f3d; --accent-border:#4d7095;
   --success:#92c9a9; --success-soft:#23342b; --success-border:#425b4b;
   --warning:#e1bf83; --warning-soft:#332e24; --warning-border:#665437;
   --danger:#e5a19e; --danger-soft:#3c292e; --danger-border:#775054;
-  --overlay:#09080db3; --shadow-colour:#00000038; --glow:#8170e80d;
+  --overlay:#0b0c0eb3; --shadow-colour:#00000038; --glow:#377ee40b;
   --font:'Segoe UI Variable','Segoe UI',-apple-system,BlinkMacSystemFont,system-ui,sans-serif;
   font:14px/1.5 var(--font); background:var(--canvas); color:var(--text);
   font-synthesis:none;
 }
 :root[data-theme="light"] {
   color-scheme:light;
-  --surface-0:#f4f3f7; --surface-1:#fff; --surface-2:#eeecf3; --surface-3:#e4e0ed;
-  --sidebar:#f5f4f8; --canvas:#fbfafc; --bubble:#fff; --user-bubble:#eee9fa;
-  --text:#292534; --text-secondary:#514b60; --muted:#716a7f;
-  --border:#e4dfeb; --border-strong:#b7adca;
-  --accent:#6c51bb; --accent-fill:#7660d1; --accent-soft:#eee8fb; --accent-border:#baa9e3;
+  --surface-0:#f4f4f5; --surface-1:#fff; --surface-2:#ebebed; --surface-3:#e2e3e6;
+  --sidebar:#f4f4f5; --canvas:#f9f9fa; --bubble:#fff; --user-bubble:#ebf0f6;
+  --text:#22242a; --text-secondary:#4c5059; --muted:#60646f;
+  --border:#dddfe3; --border-strong:#b9bdc6;
+  --accent:#1959a7; --accent-fill:#1d5fc5; --accent-soft:#e8f0fa; --accent-border:#8faed2;
   --success:#347653; --success-soft:#edf6ef; --success-border:#a4cbb2;
   --warning:#865e20; --warning-soft:#fcf6e8; --warning-border:#d9bf8c;
   --danger:#a7464e; --danger-soft:#faedef; --danger-border:#dca4ae;
-  --overlay:#27203266; --shadow-colour:#39275412; --glow:#8870d908;
+  --overlay:#20212766; --shadow-colour:#20212712; --glow:#377ee408;
 }
 body { font-family:var(--font); background:var(--canvas); color:var(--text); }
 button,input,textarea,select { font-family:inherit; }
